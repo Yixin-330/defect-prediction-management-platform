@@ -7,9 +7,14 @@ venv/
 # 数据库
 *.db
 *.sqlite3
+backen/sql_app.db
 
 # 克隆的仓库（不要上传别人的代码！）
 cloned_repos/
+backen/cloned_repos/
+
+# 测试缓存
+.pytest_cache/
 
 # 环境变量
 .env

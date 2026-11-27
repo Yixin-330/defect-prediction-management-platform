@@ -35,6 +35,23 @@ class Commit(Base):
     # 外键，关联到 repositories 表
     repository_id = Column(Integer, ForeignKey("repositories.id"))
     repository = relationship("Repository", back_populates="commits")
+    
+    # 14 维特征和标签！
+    ns = Column(Integer, default=0)
+    nd = Column(Integer, default=0)
+    nf = Column(Integer, default=0)
+    entropy = Column(Float, default=0.0)
+    la = Column(Integer, default=0)
+    ld = Column(Integer, default=0)
+    lt = Column(Integer, default=0)
+    fix = Column(Integer, default=0)
+    ndev = Column(Integer, default=0)
+    age = Column(Float, default=0.0)
+    nuc = Column(Integer, default=0)
+    exp = Column(Integer, default=0)
+    rexp = Column(Float, default=0.0)
+    sexp = Column(Integer, default=0)
+    is_bug_inducing = Column(Integer, default=0)
 
 class Review(Base):
     __tablename__ = "reviews"

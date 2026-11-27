@@ -1,0 +1,13 @@
+{
+  "dataset_version": "v1.0.0",
+  "source_repo": "https://github.com/getsentry/responses.git",
+  "branch": "master",
+  "snapshot_commit_sha": "b8477987 (请替换为你克隆时的HEAD commit)",
+  "time_range": "2013-xx-xx to 2026-xx-xx",
+  "total_commits_in_repo": 675,
+  "filtered_commits": 675,
+  "filter_rules": "剔除Merge提交、空改动提交",
+  "time_feature_basis": "使用作者提交时间 (Author Date)",
+  "extraction_script_version": "pipeline_v1.0",
+  "history_scope": "基于当前过滤后的675条正序时间线计算历史特征"
+}

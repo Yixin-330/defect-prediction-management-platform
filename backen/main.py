@@ -23,17 +23,18 @@ app.add_middleware(
 )
 
 # ========== 加载 B 同学的模型 ==========
-import joblib
-import numpy as np
 import os
+import sys
+sys.path.append(os.path.abspath("jit-model-handoff-v1"))
+from adapter import Predictor, ModelError
 
-MODEL_PATH = "backen/experiments/synthetic_lr/artifacts/model.joblib"
+MODEL_DIR = os.path.abspath("jit-model-handoff-v1")
 try:
-    ml_model = joblib.load(MODEL_PATH)
-    print("✅ 真实模型加载成功！")
+    predictor = Predictor(MODEL_DIR)
+    print("✅ 8 模型 Predictor 加载成功！")
 except Exception as e:
-    ml_model = None
-    print(f"⚠️ 模型加载失败，将使用 Mock 逻辑: {e}")
+    predictor = None
+    print(f"⚠️ 模型加载失败: {e}")
 
 # 定义“快递单”格式
 class ProjectCreate(BaseModel):
@@ -295,81 +296,81 @@ def get_prediction(commit_id: int, db: Session = Depends(get_db)):
     if commit is None:
         raise HTTPException(status_code=404, detail="提交不存在")
 
-    # 1. 先看数据库里有没有历史预测
-    existing = db.query(models.Prediction).filter(
-        models.Prediction.commit_id == commit_id
-    ).first()
+    # 查历史缓存
+    existing = db.query(models.Prediction).filter(models.Prediction.commit_id == commit_id).first()
     if existing:
         return PredictionResponse(
-            commit_id=existing.commit_id,
-            risk_score=existing.risk_score,
-            level=existing.level,
-            model_id=existing.model_id,
-            predicted_at=existing.predicted_at.isoformat(),
-            explanation_available=bool(existing.explanation_available)
+            commit_id=existing.commit_id, risk_score=existing.risk_score,
+            level=existing.level, model_id=existing.model_id,
+            predicted_at=existing.predicted_at.isoformat(), explanation_available=bool(existing.explanation_available)
         )
 
-    # 2. 如果模型加载成功了，走真实模型推理
-    if ml_model is not None:
-        # 特征顺序: ns, nd, nf, entropy, la, ld, lt, fix, ndev, age, nuc, exp, rexp, sexp
-        is_fix = 1 if ("fix" in commit.message.lower() or "bug" in commit.message.lower()) else 0
-        mock_features = np.array([[
-            len(commit.message) % 5 + 1,  # ns (模拟修改子系统数)
-            len(commit.hash) % 10 + 1,    # nd (模拟修改目录数)
-            3,                            # nf (修改文件数)
-            1.5,                          # entropy (熵)
-            20,                           # la (增加行数)
-            10,                           # ld (删除行数)
-            30,                           # lt (总修改行数)
-            is_fix,                       # fix (是否是修复提交)
-            5,                            # ndev (开发者经验)
-            10.5,                         # age (文件年龄)
-            2,                            # nuc (近期修改次数)
-            100,                          # exp (开发者总提交数)
-            20.5,                         # rexp (近期提交数)
-            10                            # sexp (子系统经验)
-        ]])
+    if predictor is None:
+         raise HTTPException(status_code=503, detail="模型不可用，Predictor加载失败")
+
+    # 构造动态的 Mock 特征，利用 commit.hash 生成伪随机数
+    hash_val = int(commit.hash[:8], 16)
+    is_fix = 1 if ("fix" in commit.message.lower() or "bug" in commit.message.lower()) else 0
+    
+    mock_features = {
+        "ns": hash_val % 5 + 1, 
+        "nd": hash_val % 10 + 1,   
+        "nf": hash_val % 8 + 1,                           
+        "entropy": (hash_val % 30) / 10.0,                    
+        "la": hash_val % 100,                          
+        "ld": hash_val % 50,                          
+        "lt": (hash_val % 100) + (hash_val % 50),                          
+        "fix": is_fix,                     
+        "ndev": hash_val % 15,                         
+        "age": (hash_val % 50) / 2.0,                       
+        "nuc": hash_val % 5,                          
+        "exp": hash_val % 200,                        
+        "rexp": (hash_val % 100) / 2.0,                      
+        "sexp": hash_val % 20                         
+    }
+
+    # 构造 B 同学要求的 Request 格式
+    request_body = {
+        "feature_schema_version": "jit14-v5-preliminary", # 记得核对一下 feature_schema.json 里的版本
+        "model_id": "logistic_regression", # 你可以通过前端传参换成其他7个模型
+        "records": [{
+            "project_id": "course-project",
+            "commit_sha": commit.hash.lower(),
+            "features": mock_features
+        }]
+    }
+
+    # 调用 8 模型包
+    try:
+        result = predictor.predict_batch(request_body)
+        record_result = result["results"][0]
         
-        try:
-            # 模型返回的是一个数组，例如 [0.2959]，取第一个值
-            risk_score = float(ml_model.predict_proba(mock_features)[0][1])
-            model_id = "synthetic-logistic-regression-v1"
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=f"特征提取或模型推理失败: {str(e)}")
+        if record_result["status"] != "success":
+            raise HTTPException(status_code=400, detail=f"推理失败: {record_result.get('error')}")
+            
+        risk_score = record_result["risk_score"]
+        model_id = record_result["model_id"]
+    except ModelError as e:
+        raise HTTPException(status_code=503, detail=f"模型不可用: {str(e)}")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"推理服务内部错误: {str(e)}")
 
-    else:
-        # 规范 4.2 要求：模型无法加载时，直接返回明确错误，不返回风险评分
-        raise HTTPException(status_code=503, detail="模型不可用，请联系管理员检查模型文件")
+    # 映射等级
+    if risk_score >= 0.7: level = "高"
+    elif risk_score >= 0.4: level = "中"
+    else: level = "低"
 
-    # 3. 将分数映射为高/中/低
-    if risk_score >= 0.7:
-        level = "高"
-    elif risk_score >= 0.4:
-        level = "中"
-    else:
-        level = "低"
-
-    # 4. 存入数据库
+    # 存库
     now = datetime.now()
     new_pred = models.Prediction(
-        commit_id=commit_id,
-        risk_score=risk_score,
-        level=level,
-        model_id=model_id,
-        explanation_available=0,
-        predicted_at=now
+        commit_id=commit_id, risk_score=risk_score, level=level, model_id=model_id,
+        explanation_available=0, predicted_at=now
     )
-    db.add(new_pred)
-    db.commit()
-    db.refresh(new_pred)
+    db.add(new_pred); db.commit(); db.refresh(new_pred)
 
     return PredictionResponse(
-        commit_id=commit_id,
-        risk_score=risk_score,
-        level=level,
-        model_id=model_id,
-        predicted_at=now.isoformat(),
-        explanation_available=False
+        commit_id=commit_id, risk_score=risk_score, level=level, model_id=model_id,
+        predicted_at=now.isoformat(), explanation_available=False
     )
 
 # 新增：按项目查询历史预测（任务 4.5）

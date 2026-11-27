@@ -1,0 +1,18 @@
+{
+  "features": {
+    "ns": {"desc": "涉及的子系统数", "unit": "个", "default": 0},
+    "nd": {"desc": "涉及的目录数", "unit": "个", "default": 0},
+    "nf": {"desc": "涉及的文件数", "unit": "个", "default": 0},
+    "entropy": {"desc": "修改分散程度 (Shannon熵)", "unit": "浮点数", "default": 0.0},
+    "la": {"desc": "新增行数", "unit": "行", "default": 0},
+    "ld": {"desc": "删除行数", "unit": "行", "default": 0},
+    "lt": {"desc": "变更前相关文件总代码行数", "unit": "行", "default": 0},
+    "fix": {"desc": "本次提交是否用于修复缺陷", "unit": "0/1", "default": 0},
+    "ndev": {"desc": "历史上修改过这些文件的开发者数", "unit": "个", "default": 0},
+    "age": {"desc": "文件距上一次修改的平均时间", "unit": "天", "default": 0.0},
+    "nuc": {"desc": "历史上涉及这些文件的提交数", "unit": "次", "default": 0},
+    "exp": {"desc": "作者此前的提交经验", "unit": "次", "default": 0},
+    "rexp": {"desc": "作者的近期加权经验", "unit": "浮点数 (公式: 1/(年数+1))", "default": 0.0},
+    "sexp": {"desc": "作者在相关子系统中的经验 (各子系统历史频次累加)", "unit": "次", "default": 0}
+  }
+}
