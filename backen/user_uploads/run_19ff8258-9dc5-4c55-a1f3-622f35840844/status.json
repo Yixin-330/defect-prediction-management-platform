@@ -1,0 +1,7 @@
+{
+  "state": "success",
+  "dataset_version": "user-custom-v1",
+  "models": [
+    "logistic_regression"
+  ]
+}

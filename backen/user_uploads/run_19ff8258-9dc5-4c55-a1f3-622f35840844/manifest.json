@@ -1,0 +1,39 @@
+{
+  "package_version": "user-training-v1",
+  "status": "experimental",
+  "default_model": "logistic_regression",
+  "models": {
+    "logistic_regression": {
+      "version": "user-custom-v1-run",
+      "artifact": "models/logistic_regression/model.joblib",
+      "sha256": "9d822f9831e40b2be10477da96eb480459ca1dec827e65a1b99c236a0ae13331",
+      "threshold": 0.5549019000630213,
+      "parameters": {
+        "C": 10,
+        "class_weight": "balanced",
+        "dual": false,
+        "fit_intercept": true,
+        "intercept_scaling": 1,
+        "l1_ratio": 0.0,
+        "max_iter": 5000,
+        "n_jobs": null,
+        "penalty": "deprecated",
+        "random_state": 42,
+        "solver": "lbfgs",
+        "tol": 0.0001,
+        "verbose": 0,
+        "warm_start": false
+      },
+      "feature_schema_version": "team-kamei14-v1"
+    }
+  },
+  "dataset_version": "user-custom-v1",
+  "source_sha256": "073b32bbe3db318df87d247d092cfe361c8980b11d8a35ae56d122f950901a53",
+  "splits_sha256": "3acccbc13b9460de10fa7a4021d5ffe9872f1b2955282d10864cd52f6a2bf90e",
+  "runtime": {
+    "numpy": "2.5.4",
+    "sklearn": "1.9.1",
+    "joblib": "1.6.0"
+  },
+  "explanation_available": false
+}

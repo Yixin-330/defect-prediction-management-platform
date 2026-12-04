@@ -32,6 +32,13 @@ from fastapi import File, UploadFile
 sys.path.append(os.path.abspath("jit-model-handoff-v1"))
 from adapter import Predictor, ModelError
 
+sys.path.append(os.path.abspath("ml/training"))
+try:
+    from user_training import train_dataset, TrainingError
+    print("✅ 真实训练引擎加载成功！")
+except Exception as e:
+    print(f"⚠️ 训练引擎加载失败: {e}")
+
 MODEL_DIR = os.path.abspath("jit-model-handoff-v1")
 try:
     predictor = Predictor(MODEL_DIR)
@@ -656,27 +663,46 @@ async def train_with_uploaded_file(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...)
 ):
-    # 1. 检查是不是 CSV 文件
+    # 1. 检查文件格式
     if not file.filename.endswith('.csv'):
         raise HTTPException(status_code=400, detail="只支持 CSV 格式的文件")
         
-    # 2. 保存文件到服务器的安全目录
+    # 2. 保存文件到安全目录
     file_location = os.path.join(UPLOAD_DIR, file.filename)
     with open(file_location, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
         
     # 3. 生成任务 ID 和独立输出目录
-    import uuid
     task_id = str(uuid.uuid4())
+    output_dir = os.path.join(UPLOAD_DIR, f"run_{task_id}")
     
-    # 4. 记录一个模拟的进度（等组长代码来了再替换成真实训练）
-    task_status_db[task_id] = {
-        "status": "success", 
-        "message": "文件接收并保存成功！(组长训练引擎暂未接入，当前仅验证文件上传链路)",
-        "file_path": file_location
-    }
+    # 4. 👇 丢入后台异步执行真实的训练函数
+    task_status_db[task_id] = {"status": "pending", "message": "文件已接收，正在排队"}
+    background_tasks.add_task(run_user_training, file_location, output_dir, task_id)
     
     return {
         "task_id": task_id,
-        "message": "文件已成功上传并保存到服务器"
+        "message": "文件已成功上传，正在后台进行数据校验和模型训练，请通过 /tasks/{task_id} 查询进度"
     }
+
+def run_user_training(csv_path: str, output_dir: str, task_id: str):
+    task_status_db[task_id] = {"status": "processing", "message": "正在校验数据并训练模型..."}
+    try:
+        # 真实调用组长的训练引擎
+        result = train_dataset(
+            csv_path, 
+            output_dir,
+            dataset_version="user-custom-v1", 
+            feature_schema_version="team-kamei14-v1",
+            models=("logistic_regression",), 
+            mode="per_project"
+        )
+        task_status_db[task_id] = {
+            "status": "success", 
+            "message": "模型训练完成，产物已保存", 
+            "output_dir": output_dir
+        }
+    except TrainingError as e:
+        task_status_db[task_id] = {"status": "failed", "message": f"数据校验失败: {str(e)}"}
+    except Exception as e:
+        task_status_db[task_id] = {"status": "failed", "message": f"训练异常: {str(e)}"}

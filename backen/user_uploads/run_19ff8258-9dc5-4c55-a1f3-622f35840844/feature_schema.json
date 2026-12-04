@@ -1,0 +1,91 @@
+{
+  "version": "team-kamei14-v1",
+  "feature_order": [
+    "ns",
+    "nd",
+    "nf",
+    "entropy",
+    "la",
+    "ld",
+    "lt",
+    "fix",
+    "ndev",
+    "age",
+    "nuc",
+    "exp",
+    "rexp",
+    "sexp"
+  ],
+  "fields": {
+    "ns": {
+      "integer": true,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "nd": {
+      "integer": true,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "nf": {
+      "integer": true,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "entropy": {
+      "integer": false,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "la": {
+      "integer": true,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "ld": {
+      "integer": true,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "lt": {
+      "integer": true,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "fix": {
+      "integer": true,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "ndev": {
+      "integer": true,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "age": {
+      "integer": false,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "nuc": {
+      "integer": true,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "exp": {
+      "integer": true,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "rexp": {
+      "integer": false,
+      "minimum": 0,
+      "missing": "reject"
+    },
+    "sexp": {
+      "integer": true,
+      "minimum": 0,
+      "missing": "reject"
+    }
+  }
+}
