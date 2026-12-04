@@ -25,6 +25,10 @@ app.add_middleware(
 # ========== 加载 B 同学的模型 ==========
 import os
 import sys
+import shutil
+from fastapi import File, UploadFile
+
+
 sys.path.append(os.path.abspath("jit-model-handoff-v1"))
 from adapter import Predictor, ModelError
 
@@ -641,4 +645,38 @@ def train_model(request: ModelTrainRequest, background_tasks: BackgroundTasks):
     return {
         "task_id": task_id,
         "message": "模型训练任务已提交后台，请通过 /tasks/{task_id} 查询进度"
+    }
+
+# ========== 用户自定义训练链路 ==========
+UPLOAD_DIR = "./user_uploads"
+os.makedirs(UPLOAD_DIR, exist_ok=True)
+
+@app.post("/models/train-upload")
+async def train_with_uploaded_file(
+    background_tasks: BackgroundTasks,
+    file: UploadFile = File(...)
+):
+    # 1. 检查是不是 CSV 文件
+    if not file.filename.endswith('.csv'):
+        raise HTTPException(status_code=400, detail="只支持 CSV 格式的文件")
+        
+    # 2. 保存文件到服务器的安全目录
+    file_location = os.path.join(UPLOAD_DIR, file.filename)
+    with open(file_location, "wb") as buffer:
+        shutil.copyfileobj(file.file, buffer)
+        
+    # 3. 生成任务 ID 和独立输出目录
+    import uuid
+    task_id = str(uuid.uuid4())
+    
+    # 4. 记录一个模拟的进度（等组长代码来了再替换成真实训练）
+    task_status_db[task_id] = {
+        "status": "success", 
+        "message": "文件接收并保存成功！(组长训练引擎暂未接入，当前仅验证文件上传链路)",
+        "file_path": file_location
+    }
+    
+    return {
+        "task_id": task_id,
+        "message": "文件已成功上传并保存到服务器"
     }
