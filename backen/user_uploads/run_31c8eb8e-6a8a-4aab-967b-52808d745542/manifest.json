@@ -6,8 +6,8 @@
     "logistic_regression": {
       "version": "user-custom-v1-run",
       "artifact": "models/logistic_regression/model.joblib",
-      "sha256": "9d822f9831e40b2be10477da96eb480459ca1dec827e65a1b99c236a0ae13331",
-      "threshold": 0.5549019000630213,
+      "sha256": "092fecbf259d6deb9bc1b0962c63de2e7679d0a0afa28e007c8e0ce42654dc68",
+      "threshold": 0.775435074563568,
       "parameters": {
         "C": 10,
         "class_weight": "balanced",
@@ -28,8 +28,8 @@
     }
   },
   "dataset_version": "user-custom-v1",
-  "source_sha256": "073b32bbe3db318df87d247d092cfe361c8980b11d8a35ae56d122f950901a53",
-  "splits_sha256": "3acccbc13b9460de10fa7a4021d5ffe9872f1b2955282d10864cd52f6a2bf90e",
+  "source_sha256": "6d1b77e92d31a832d6b4a576634a288aba9fd02ff98a117f0e8f5c70a8405ca5",
+  "splits_sha256": "06e4e4221cb5a9a4c6de325afa11b54e7219280955ab4fc59aa2c53ba371b22c",
   "runtime": {
     "numpy": "2.5.4",
     "sklearn": "1.9.1",

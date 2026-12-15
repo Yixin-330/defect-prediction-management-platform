@@ -1,0 +1,31 @@
+{
+  "logistic_regression": {
+    "ap": 0.5818452380952381,
+    "roc_auc": 0.6923076923076923,
+    "precision": 0.6666666666666666,
+    "recall": 0.5,
+    "f1": 0.5714285714285714,
+    "budget": {
+      "budget": 107.0,
+      "positives": 4,
+      "rows": 17,
+      "rule": "Stable descending score; whole commits; skip if cost exceeds remaining budget and continue.",
+      "results": {
+        "strict_prefix": {
+          "reviewed": 0,
+          "found": 0,
+          "spent": 0.0,
+          "recall": 0.0,
+          "skipped": 0
+        },
+        "skip_over_budget": {
+          "reviewed": 11,
+          "found": 1,
+          "spent": 104.0,
+          "recall": 0.25,
+          "skipped": 6
+        }
+      }
+    }
+  }
+}

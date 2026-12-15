@@ -20,6 +20,8 @@ class Repository(Base):
     cloned_at = Column(DateTime)
     
     # 建立关系：一个仓库对应多个提交
+    project_id = Column(Integer, ForeignKey("projects.id"), nullable=True) 
+
     commits = relationship("Commit", back_populates="repository")
 
 # 提交记录表

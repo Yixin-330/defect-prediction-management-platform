@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Optional
 from sqlalchemy import func
 import uuid
+import json
 
 from database import SessionLocal, engine
 import models
@@ -191,8 +192,7 @@ def read_repo_commits(repo_id: int, db: Session = Depends(get_db)):
 # 用内存字典临时存任务状态（真实项目应该用 Redis 或数据库）
 task_status_db = {}
 
-# 1. 真正在后台执行的耗时任务
-def background_clone_and_save(repo_url: str, task_id: str):
+def background_clone_and_save(repo_url: str, task_id: str, project_id: int = None):
     # 因为脱离了请求上下文，必须重新创建一个独立的数据库连接
     db = SessionLocal()
     try:
@@ -209,8 +209,17 @@ def background_clone_and_save(repo_url: str, task_id: str):
         if existing_repo:
             db.query(models.Commit).filter(models.Commit.repository_id == existing_repo.id).delete()
             repo = existing_repo
+            
+            if project_id:
+                repo.project_id = project_id
+                db.commit()
         else:
-            repo = models.Repository(name=repo_name, url=repo_url, cloned_at=datetime.now())
+            repo = models.Repository(
+                name=repo_name, 
+                url=repo_url, 
+                cloned_at=datetime.now(),
+                project_id=project_id  # 绑定项目 ID
+            )
             db.add(repo)
             db.commit()
             db.refresh(repo)
@@ -244,15 +253,18 @@ def background_clone_and_save(repo_url: str, task_id: str):
 
 # 2. 对外提供的异步接口（前端调用这个）
 @app.post("/repos/clone-async")
-def clone_repo_async(request: RepoCloneRequest, background_tasks: BackgroundTasks):
+def clone_repo_async(
+    request: RepoCloneRequest, 
+    background_tasks: BackgroundTasks,
+    project_id: int = None 
+):
     task_id = str(uuid.uuid4()) # 生成唯一任务单号
-    # 先把状态设为 pending，然后交给后台执行
     task_status_db[task_id] = {"status": "pending", "message": "任务已提交，正在排队"}
-    background_tasks.add_task(background_clone_and_save, request.repo_url, task_id)
+    background_tasks.add_task(background_clone_and_save, request.repo_url, task_id, project_id)
     
     return {
         "task_id": task_id,
-        "message": "任务已提交后台处理，请通过 /tasks/{task_id} 查询进度"
+        "message": "任务已提交后台处理"
     }
 
 # 3. 查询任务状态的接口
@@ -316,19 +328,29 @@ class PredictionResponse(BaseModel):
     explanation: Optional[list] = None 
 
 @app.get("/predictions/{commit_id}", response_model=PredictionResponse)
-def get_prediction(commit_id: int, db: Session = Depends(get_db)):
+def get_prediction(
+    commit_id: int,  
+    model_id: str = "logistic_regression", 
+    force_refresh: bool = False,
+    db: Session = Depends(get_db)
+):
     commit = db.query(models.Commit).filter(models.Commit.id == commit_id).first()
     if commit is None:
         raise HTTPException(status_code=404, detail="提交不存在")
 
     # 查历史缓存
     existing = db.query(models.Prediction).filter(models.Prediction.commit_id == commit_id).first()
-    if existing:
+    if existing and not force_refresh:
         return PredictionResponse(
             commit_id=existing.commit_id, risk_score=existing.risk_score,
             level=existing.level, model_id=existing.model_id,
             predicted_at=existing.predicted_at.isoformat(), explanation_available=bool(existing.explanation_available)
         )
+        
+    # 如果强制刷新，就把旧的记录删掉，或者直接覆盖
+    if existing and force_refresh:
+        db.delete(existing)
+        db.commit()
 
     if predictor is None:
          raise HTTPException(status_code=503, detail="模型不可用，Predictor加载失败")
@@ -357,7 +379,7 @@ def get_prediction(commit_id: int, db: Session = Depends(get_db)):
     # 构造 B 同学要求的 Request 格式
     request_body = {
         "feature_schema_version": "jit14-v5-preliminary", # 记得核对一下 feature_schema.json 里的版本
-        "model_id": "logistic_regression", # 你可以通过前端传参换成其他7个模型
+        "model_id": model_id, 
         "records": [{
             "project_id": "course-project",
             "commit_sha": commit.hash.lower(),
@@ -398,28 +420,15 @@ def get_prediction(commit_id: int, db: Session = Depends(get_db)):
         predicted_at=now.isoformat(), explanation_available=False
     )
 
-# 新增：按项目查询历史预测（任务 4.5）
-@app.get("/projects/{project_id}/predictions")
-def list_project_predictions(project_id: int, db: Session = Depends(get_db)):
-    # 找到该项目下的仓库
-    repos = db.query(models.Repository).all()  # 简化版：拿所有仓库
-    # 更精确的做法是 Project 关联 Repository，后期补上
-    predictions = db.query(models.Prediction).join(
-        models.Commit, models.Prediction.commit_id == models.Commit.id
-    ).order_by(models.Prediction.risk_score.desc()).all()
-
-    return {
-        "total": len(predictions),
-        "predictions": predictions
-    }
-
-
-# 新增：优先级排序接口（任务 4.6）
 @app.get("/projects/{project_id}/risk-ranking")
 def risk_ranking(project_id: int, db: Session = Depends(get_db)):
-    # 简化版：全库预测按风险降序
+    # 通过 Commit、Repository 关联，严格按项目过滤
     predictions = db.query(models.Prediction).join(
         models.Commit, models.Prediction.commit_id == models.Commit.id
+    ).join(
+        models.Repository, models.Commit.repository_id == models.Repository.id
+    ).filter(
+        models.Repository.project_id == project_id
     ).order_by(models.Prediction.risk_score.desc()).all()
 
     return {
@@ -433,6 +442,23 @@ def risk_ranking(project_id: int, db: Session = Depends(get_db)):
             }
             for p in predictions
         ]
+    }
+
+
+@app.get("/projects/{project_id}/predictions")
+def list_project_predictions(project_id: int, db: Session = Depends(get_db)):
+    # 通过 Commit、Repository 关联，严格按项目过滤
+    predictions = db.query(models.Prediction).join(
+        models.Commit, models.Prediction.commit_id == models.Commit.id
+    ).join(
+        models.Repository, models.Commit.repository_id == models.Repository.id
+    ).filter(
+        models.Repository.project_id == project_id
+    ).order_by(models.Prediction.risk_score.desc()).all()
+
+    return {
+        "total": len(predictions),
+        "predictions": predictions
     }
 
 # ========== 审查状态机 ==========
@@ -561,20 +587,71 @@ def read_commit_diff(commit_id: int, db: Session = Depends(get_db)):
     return {"commit_id": commit_id, "hash": commit.hash, "diff": diff_text}
 
 @app.post("/repos/{repo_id}/batch-predict")
-def batch_predict(repo_id: int, db: Session = Depends(get_db)):
+def batch_predict(
+    repo_id: int, 
+    model_id: str = "logistic_regression", 
+    db: Session = Depends(get_db)
+):
     commits = db.query(models.Commit).filter(models.Commit.repository_id == repo_id).all()
     if not commits:
-        raise HTTPException(status_code=404, detail="该仓库暂无提交记录")
-    
+        raise HTTPException(status_code=404, detail=f"找不到 repo_id 为 {repo_id} 的提交记录")
+
     results = []
     for commit in commits:
+        # 直接走模型推理，不查历史缓存
+        real_features = {
+            "ns": commit.ns, "nd": commit.nd, "nf": commit.nf,
+            "entropy": commit.entropy, "la": commit.la, "ld": commit.ld,
+            "lt": commit.lt, "fix": commit.fix, "ndev": commit.ndev,
+            "age": commit.age, "nuc": commit.nuc, "exp": commit.exp,
+            "rexp": commit.rexp, "sexp": commit.sexp
+        }
+
+        request_body = {
+            "feature_schema_version": "jit14-v5-preliminary", 
+            "model_id": model_id,
+            "records": [{
+                "project_id": "course-project",
+                "commit_sha": commit.hash.lower(),
+                "features": real_features
+            }]
+        }
+
         try:
-            pred = get_prediction(commit.id, db) 
-            results.append({"commit_id": commit.id, "risk_score": pred.risk_score, "level": pred.level})
-        except Exception:
+            result = predictor.predict_batch(request_body)
+            record_result = result["results"][0]
+            
+            if record_result["status"] == "success":
+                risk_score = record_result["risk_score"]
+                
+                if risk_score >= 0.7: level = "高"
+                elif risk_score >= 0.4: level = "中"
+                else: level = "低"
+
+                # 存入库里（如果已经有了就删掉旧的）
+                db.query(models.Prediction).filter(models.Prediction.commit_id == commit.id).delete()
+                new_pred = models.Prediction(
+                    commit_id=commit.id, risk_score=risk_score, level=level, 
+                    model_id=model_id, explanation_available=0, predicted_at=datetime.now()
+                )
+                db.add(new_pred)
+                db.commit()
+
+                results.append({
+                    "commit_id": commit.id, 
+                    "risk_score": risk_score, 
+                    "level": level,
+                    "model_id": model_id
+                })
+        except Exception as e:
+            print(f"Commit {commit.id} 失败: {e}")
+            db.rollback()
             continue
             
-    return {"message": f"成功批量预测 {len(results)} 条记录", "data": results}
+    return {
+        "message": f"成功批量预测 {len(results)} 条记录 (使用模型: {model_id})", 
+        "data": results[:10]
+    }
 
 class DatasetGenerateRequest(BaseModel):
     repo_id: int
@@ -666,14 +743,17 @@ async def train_with_uploaded_file(
     # 1. 检查文件格式
     if not file.filename.endswith('.csv'):
         raise HTTPException(status_code=400, detail="只支持 CSV 格式的文件")
-        
+
+    import uuid
+    task_id = str(uuid.uuid4())
+
     # 2. 保存文件到安全目录
+    safe_filename = f"{task_id}_{file.filename}"
     file_location = os.path.join(UPLOAD_DIR, file.filename)
     with open(file_location, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
         
     # 3. 生成任务 ID 和独立输出目录
-    task_id = str(uuid.uuid4())
     output_dir = os.path.join(UPLOAD_DIR, f"run_{task_id}")
     
     # 4. 👇 丢入后台异步执行真实的训练函数
@@ -689,20 +769,56 @@ def run_user_training(csv_path: str, output_dir: str, task_id: str):
     task_status_db[task_id] = {"status": "processing", "message": "正在校验数据并训练模型..."}
     try:
         # 真实调用组长的训练引擎
-        result = train_dataset(
-            csv_path, 
-            output_dir,
-            dataset_version="user-custom-v1", 
-            feature_schema_version="team-kamei14-v1",
-            models=("logistic_regression",), 
-            mode="per_project"
+        train_dataset(
+            csv_path, output_dir,
+            dataset_version="user-custom-v1", feature_schema_version="team-kamei14-v1",
+            models=("logistic_regression",), mode="per_project"
         )
+        
+        # 👇 训练完成后，去读取真实的评估指标和模型信息
+        metrics = {}
+        model_id = "logistic_regression"
+        
+        metrics_path = os.path.join(output_dir, "metrics.json")
+        if os.path.exists(metrics_path):
+            with open(metrics_path, "r", encoding="utf-8") as f:
+                metrics = json.load(f)
+                
+        # 如果有 run.json，也可以从里面拿一些信息
+        run_path = os.path.join(output_dir, "run.json")
+        if os.path.exists(run_path):
+            with open(run_path, "r", encoding="utf-8") as f:
+                run_info = json.load(f)
+                # 假设组长的 run.json 里有 models 列表
+                if run_info.get("models"):
+                    model_id = run_info["models"][0] 
+
+        # 把真实数据回填给前端
         task_status_db[task_id] = {
             "status": "success", 
-            "message": "模型训练完成，产物已保存", 
+            "message": "模型训练完成",
+            "model_id": model_id,
+            "metrics": metrics,  # 👈 前端可以直接拿这个画图表
             "output_dir": output_dir
         }
-    except TrainingError as e:
-        task_status_db[task_id] = {"status": "failed", "message": f"数据校验失败: {str(e)}"}
     except Exception as e:
         task_status_db[task_id] = {"status": "failed", "message": f"训练异常: {str(e)}"}
+
+@app.get("/models/")
+def list_trained_models():
+    models_list = []
+    if os.path.exists(UPLOAD_DIR):
+        for folder in os.listdir(UPLOAD_DIR):
+            if folder.startswith("run_"):
+                run_path = os.path.join(UPLOAD_DIR, folder, "run.json")
+                metrics_path = os.path.join(UPLOAD_DIR, folder, "metrics.json")
+                
+                if os.path.exists(run_path):
+                    model_info = {"run_id": folder.replace("run_", "")}
+                    with open(run_path, "r", encoding="utf-8") as f:
+                        model_info.update(json.load(f))
+                    if os.path.exists(metrics_path):
+                        with open(metrics_path, "r", encoding="utf-8") as f:
+                            model_info["metrics"] = json.load(f)
+                    models_list.append(model_info)
+    return {"total": len(models_list), "models": models_list}
