@@ -1,0 +1,17 @@
+{
+  "check": "online_offline_feature_and_prediction_consistency",
+  "feature_schema_version": "jit14-v5-preliminary",
+  "feature_count": 14,
+  "offline_rows": 4398,
+  "online_rows": 4429,
+  "offline_skipped_bad_rows": 0,
+  "compared_commits": 4398,
+  "online_only_commits": 31,
+  "feature_identical_commits": 4398,
+  "feature_mismatch_commits": 0,
+  "prediction_sampled_commits": 200,
+  "prediction_mismatch_commits": 0,
+  "golden_sample_reproducible": true,
+  "passed": true,
+  "errors": []
+}

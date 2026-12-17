@@ -91,7 +91,7 @@ function scoreBarStyle(score) {
   else if (score >= 0.4) color = '#f97316'
   return { width: pct + '%', background: color }
 }
-function fmtScore(v) { return v == null ? '-' : Number(v).toFixed(2) }
+function fmtScore(v) { return v == null ? '-' : Number(v).toFixed(4) }
 
 async function loadRepos() {
   repoLoading.value = true

@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import func
+from sqlalchemy import func, text
 import uuid
 import json
 
@@ -13,6 +13,14 @@ from git_parser import clone_and_parse_repo, get_commit_diff
 from fastapi.middleware.cors import CORSMiddleware
 
 models.Base.metadata.create_all(bind=engine)
+
+# 兼容旧库：create_all 只建表不补列，旧 sql_app.db 的 repositories 表缺 project_id
+with engine.begin() as conn:
+    existing_cols = [row[1] for row in conn.execute(text("PRAGMA table_info(repositories)"))]
+    if existing_cols and "project_id" not in existing_cols:
+        conn.execute(text("ALTER TABLE repositories ADD COLUMN project_id INTEGER"))
+        print("✅ 已为旧版 repositories 表补充 project_id 列")
+
 app = FastAPI(docs_url="/docs", redoc_url="/redoc")
 # 允许前端跨域访问（开发阶段配置，生产环境要收紧）
 app.add_middleware(
@@ -355,35 +363,23 @@ def get_prediction(
     if predictor is None:
          raise HTTPException(status_code=503, detail="模型不可用，Predictor加载失败")
 
-    # 构造动态的 Mock 特征，利用 commit.hash 生成伪随机数
-    hash_val = int(commit.hash[:8], 16)
-    is_fix = 1 if ("fix" in commit.message.lower() or "bug" in commit.message.lower()) else 0
-    
-    mock_features = {
-        "ns": hash_val % 5 + 1, 
-        "nd": hash_val % 10 + 1,   
-        "nf": hash_val % 8 + 1,                           
-        "entropy": (hash_val % 30) / 10.0,                    
-        "la": hash_val % 100,                          
-        "ld": hash_val % 50,                          
-        "lt": (hash_val % 100) + (hash_val % 50),                          
-        "fix": is_fix,                     
-        "ndev": hash_val % 15,                         
-        "age": (hash_val % 50) / 2.0,                       
-        "nuc": hash_val % 5,                          
-        "exp": hash_val % 200,                        
-        "rexp": (hash_val % 100) / 2.0,                      
-        "sexp": hash_val % 20                         
+    # 使用提交入库时的真实 14 维特征（与 /batch-predict 同一口径），不再用 hash 伪随机生成
+    real_features = {
+        "ns": commit.ns, "nd": commit.nd, "nf": commit.nf,
+        "entropy": commit.entropy, "la": commit.la, "ld": commit.ld,
+        "lt": commit.lt, "fix": commit.fix, "ndev": commit.ndev,
+        "age": commit.age, "nuc": commit.nuc, "exp": commit.exp,
+        "rexp": commit.rexp, "sexp": commit.sexp
     }
 
-    # 构造 B 同学要求的 Request 格式
+    # 构造模型包要求的 Request 格式
     request_body = {
-        "feature_schema_version": "jit14-v5-preliminary", # 记得核对一下 feature_schema.json 里的版本
-        "model_id": model_id, 
+        "feature_schema_version": "jit14-v5-preliminary",  # 与 feature_schema.json 的 version 一致
+        "model_id": model_id,
         "records": [{
             "project_id": "course-project",
             "commit_sha": commit.hash.lower(),
-            "features": mock_features
+            "features": real_features
         }]
     }
 
@@ -431,6 +427,13 @@ def risk_ranking(project_id: int, db: Session = Depends(get_db)):
         models.Repository.project_id == project_id
     ).order_by(models.Prediction.risk_score.desc()).all()
 
+    # 哈希已在上面的 join 中关联，这里一次性取回，避免逐条 get() 造成 N+1 查询
+    commit_ids = [p.commit_id for p in predictions]
+    hash_map = {
+        row.id: row.hash
+        for row in db.query(models.Commit.id, models.Commit.hash)
+        .filter(models.Commit.id.in_(commit_ids)).all()
+    } if commit_ids else {}
     return {
         "total": len(predictions),
         "items": [
@@ -438,7 +441,7 @@ def risk_ranking(project_id: int, db: Session = Depends(get_db)):
                 "commit_id": p.commit_id,
                 "risk_score": p.risk_score,
                 "level": p.level,
-                "commit_hash": db.query(models.Commit).get(p.commit_id).hash
+                "commit_hash": hash_map.get(p.commit_id, "")
             }
             for p in predictions
         ]

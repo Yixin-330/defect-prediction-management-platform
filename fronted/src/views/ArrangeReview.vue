@@ -21,7 +21,7 @@
             <div class="section-title mb-16">提交预测信息</div>
             <div class="commit-meta">
               <div class="meta-row"><span class="meta-label">提交ID</span><span>{{ prediction.commit_id }}</span></div>
-              <div class="meta-row"><span class="meta-label">风险分数</span><span>{{ prediction.risk_score?.toFixed(2) }}</span></div>
+              <div class="meta-row"><span class="meta-label">风险分数</span><span>{{ prediction.risk_score?.toFixed(4) }}</span></div>
               <div class="meta-row"><span class="meta-label">风险等级</span><span>{{ prediction.level }}</span></div>
               <div class="meta-row"><span class="meta-label">预测模型</span><span>{{ prediction.model_id }}</span></div>
               <div class="meta-row"><span class="meta-label">模型来源</span><span :style="isRealModel ? 'color:var(--color-success)' : 'color:var(--color-warning)'">{{ isRealModel ? '🤖 机器学习模型' : '📋 规则兜底' }}</span></div>

@@ -38,7 +38,7 @@
 
         <div class="card p-20 risk-score-card">
           <div class="section-title mb-16">预测风险信号</div>
-          <div class="risk-score">{{ prediction.risk_score?.toFixed(2) }}</div>
+          <div class="risk-score">{{ prediction.risk_score?.toFixed(4) }}</div>
           <RiskTag :level="levelFromBackend(prediction.level)" :score="prediction.risk_score" show-score />
           <p class="text-sm text-secondary mt-16">分数范围 0–1 · 仅供参考</p>
         </div>

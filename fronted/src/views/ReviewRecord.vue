@@ -50,7 +50,7 @@
               <td>{{ r.commit_id }}</td>
               <td><span class="tag" :style="statusStyle(r.status)">{{ r.status }}</span></td>
               <td>{{ r.handler || '-' }}</td>
-              <td>{{ r.risk_score_at_creation?.toFixed(2) || '-' }}</td>
+              <td>{{ r.risk_score_at_creation?.toFixed(4) || '-' }}</td>
               <td>{{ r.note || '-' }}</td>
               <td>{{ formatDateTime(r.created_at) }}</td>
               <td>

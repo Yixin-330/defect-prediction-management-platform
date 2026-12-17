@@ -39,7 +39,7 @@
               <td>
                 <div class="score-bar-wrap">
                   <div class="score-bar" :style="scoreBarStyle(row.risk_score)"></div>
-                  <span class="score-text">{{ row.risk_score?.toFixed(2) }}</span>
+                  <span class="score-text">{{ row.risk_score?.toFixed(4) }}</span>
                 </div>
               </td>
               <td><RiskTag :level="levelFromBackend(row.level)" :score="row.risk_score" show-score /></td>

@@ -15,7 +15,7 @@ const props = defineProps({
 const labelText = computed(() => {
   const base = riskLabel(props.level)
   if (props.showScore && props.score != null) {
-    return `${base} ${props.score.toFixed(2)}`
+    return `${base} ${props.score.toFixed(4)}`
   }
   return base
 })

@@ -3,7 +3,7 @@
     <div class="page-header">
       <div>
         <h1 class="page-title">数据集与清洗</h1>
-        <p class="page-subtitle">选定仓库 → 采集预览 → 生成数据集（含清洗与特征提取）→ 保存数据版本。</p>
+        <p class="page-subtitle">选定仓库 → 采集预览 → 生成数据集（当前为模拟接口）→ 保存数据版本。真实训练请使用「训练与模型库」页的 CSV 上传。</p>
       </div>
       <button class="btn btn-secondary" @click="loadRepos">↻ 刷新仓库</button>
     </div>
@@ -53,14 +53,17 @@
       </div>
 
       <div v-if="selectedRepoId" class="card p-20 mt-16">
-        <div class="section-title mb-16">生成数据集</div>
+        <div class="section-title mb-8">生成数据集（模拟接口，暂不可用）</div>
+        <InfoAlert type="warning" class="mb-16">
+          后端该接口当前为模拟实现：仅返回占位的数据集 ID，不会真正执行 SZZ 标注与 14 维特征提取，生成结果不可作为真实训练数据。真实训练请使用「训练与模型库」页的 CSV 上传。
+        </InfoAlert>
         <div class="form-item mb-16">
           <label>数据集名称</label>
           <input v-model="datasetName" type="text" placeholder="default_dataset" class="mt-8" />
-          <p class="form-hint mt-8">将执行解析 → SZZ 标注 → 14 维特征提取 → 清洗 → 时间顺序划分，并保存为可追溯的数据版本。</p>
+          <p class="form-hint mt-8">下方操作会产生一条本地模拟记录（含占位数据集 ID），不会生成真实特征数据。</p>
         </div>
-        <button class="btn btn-primary" :disabled="generating" @click="handleGenerate">
-          {{ generating ? '提交中...' : '生成数据集' }}
+        <button class="btn btn-secondary" :disabled="generating" @click="handleGenerate">
+          {{ generating ? '提交中...' : '生成数据集（模拟）' }}
         </button>
 
         <div v-if="taskState" class="task-status mt-16">
@@ -72,7 +75,7 @@
       <div class="card p-20 mt-16">
         <div class="table-header">
           <span class="section-title">数据集版本记录</span>
-          <span class="text-sm text-secondary">共 {{ datasets.length }} 条 · 本地保存</span>
+          <span class="text-sm text-secondary">共 {{ datasets.length }} 条 · 本地保存 · 模拟生成</span>
         </div>
         <EmptyState v-if="!datasets.length" text="暂无数据集记录，生成后将在此展示" icon="📁" />
         <table v-else class="data-table">
@@ -96,7 +99,7 @@
       </div>
 
       <InfoAlert type="info" class="mt-16">
-        清洗前后摘要可在生成完成后查看任务消息；原始数据不变，处理版本按配置可重建。
+        「查看 / 下载」导出的是所选仓库的真实提交记录（哈希、作者、时间、信息），并非含 14 维特征的训练数据集；数据集 ID 为模拟占位值。
       </InfoAlert>
     </template>
 
