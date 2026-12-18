@@ -10,9 +10,19 @@
     <div class="card p-20 mt-16">
       <div class="section-title mb-8">CSV 上传训练（真实训练）</div>
       <p class="form-hint mb-16">上传本地 CSV 数据集直接训练。任务进度由后端返回，指标来自本次训练产物，不做数值估算。</p>
+      <div class="model-select mb-16">
+        <div class="section-subtitle mb-8">训练模型 <span class="required">*</span>（可多选，对应后端训练引擎注册的 8 个算法）</div>
+        <div class="model-options">
+          <label v-for="m in PREDICT_MODELS" :key="m.value" class="model-option" :class="{ checked: selectedModels.includes(m.value) }">
+            <input type="checkbox" :value="m.value" v-model="selectedModels" />
+            <span>{{ m.label }}</span>
+          </label>
+        </div>
+        <div class="form-hint mt-8">已选 {{ selectedModels.length }} 个；默认仅逻辑回归，与后端原有行为一致。</div>
+      </div>
       <div class="upload-row">
         <input ref="fileInputRef" type="file" accept=".csv,.CSV" class="upload-input" @change="onFileChange" />
-        <button class="btn btn-primary" :disabled="!uploadFile || uploading" @click="handleUpload">
+        <button class="btn btn-primary" :disabled="!uploadFile || uploading || !selectedModels.length" @click="handleUpload">
           {{ uploading ? '上传中...' : '上传并训练' }}
         </button>
       </div>
@@ -24,13 +34,16 @@
       </div>
 
       <div v-if="uploadResult" class="metrics-card mt-16">
-        <div class="section-subtitle mb-8">验证集指标 · 模型 {{ uploadResult.modelId || '-' }}</div>
-        <div class="metrics-grid">
-          <StatCard label="AP" :value="fmtMetric(uploadMetric && uploadMetric.ap)" />
-          <StatCard label="ROC AUC" :value="fmtMetric(uploadMetric && uploadMetric.roc_auc)" />
-          <StatCard label="F1" :value="fmtMetric(uploadMetric && uploadMetric.f1)" />
-          <StatCard label="Precision" :value="fmtMetric(uploadMetric && uploadMetric.precision)" />
-          <StatCard label="Recall" :value="fmtMetric(uploadMetric && uploadMetric.recall)" />
+        <div class="section-subtitle mb-8">验证集指标 · 本次训练 {{ (uploadResult.models && uploadResult.models.length) || 1 }} 个模型</div>
+        <div v-for="item in uploadMetricsList" :key="item.name" class="metric-block">
+          <div class="text-sm text-secondary mb-8">{{ modelLabel(item.name) }}</div>
+          <div class="metrics-grid">
+            <StatCard label="AP" :value="fmtMetric(item.set.ap)" />
+            <StatCard label="ROC AUC" :value="fmtMetric(item.set.roc_auc)" />
+            <StatCard label="F1" :value="fmtMetric(item.set.f1)" />
+            <StatCard label="Precision" :value="fmtMetric(item.set.precision)" />
+            <StatCard label="Recall" :value="fmtMetric(item.set.recall)" />
+          </div>
         </div>
         <div v-if="uploadBudget" class="config-row mt-16">
           <div class="config-item">
@@ -151,6 +164,7 @@ import StatCard from '@/components/common/StatCard.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import { trainModelUpload, fetchModelCatalog } from '@/api/model'
 import { useTaskPolling } from '@/composables/useTaskPolling'
+import { PREDICT_MODELS, DEFAULT_MODEL_ID } from '@/utils/models'
 
 const catalogModels = ref([])
 const catalogLoading = ref(false)
@@ -165,6 +179,7 @@ const uploadFileName = ref('')
 const uploading = ref(false)
 const fileInputRef = ref(null)
 const uploadResult = ref(null)
+const selectedModels = ref([DEFAULT_MODEL_ID])
 
 const isUploadTaskRunning = computed(() => {
   const s = (uploadTaskState.value && uploadTaskState.value.status) || ''
@@ -181,6 +196,22 @@ const uploadTaskStatusKind = computed(() => {
 
 const uploadMetric = computed(() => resolveMetricSet(uploadResult.value?.metrics, uploadResult.value?.modelId))
 const uploadBudget = computed(() => uploadMetric.value?.budget || null)
+
+const uploadMetricsList = computed(() => {
+  const m = uploadResult.value?.metrics
+  if (!m || typeof m !== 'object') return []
+  if (['ap', 'roc_auc', 'f1'].some(k => k in m)) {
+    return [{ name: uploadResult.value?.modelId || '-', set: m }]
+  }
+  return Object.entries(m)
+    .filter(([, set]) => set && typeof set === 'object')
+    .map(([name, set]) => ({ name, set }))
+})
+
+function modelLabel(value) {
+  const hit = PREDICT_MODELS.find(m => m.value === value)
+  return hit ? hit.label : (value || '-')
+}
 
 function fmtMetric(v) {
   if (v == null || v === '' || isNaN(v)) return '-'
@@ -275,10 +306,14 @@ function onFileChange(e) {
 
 async function handleUpload() {
   if (!uploadFile.value) return
+  if (!selectedModels.value.length) {
+    uploadTaskState.value = { status: 'failed', message: '请至少选择一个训练模型' }
+    return
+  }
   uploading.value = true
   uploadResult.value = null
   try {
-    const res = await trainModelUpload(uploadFile.value)
+    const res = await trainModelUpload(uploadFile.value, selectedModels.value)
     const taskId = res && res.task_id
     if (!taskId) throw new Error('后端未返回任务 ID，请稍后重试')
     uploadPoll(taskId, async (finalState) => {
@@ -288,7 +323,8 @@ async function handleUpload() {
         uploadResult.value = {
           status,
           modelId,
-          metrics: resolveMetricSet(finalState.metrics, finalState.model_id),
+          models: Array.isArray(finalState.models) ? finalState.models : [modelId],
+          metrics: finalState.metrics || {},
           outputDir: finalState.output_dir || ''
         }
         await loadCatalog()
@@ -354,6 +390,11 @@ select, input { padding: 8px 12px; border: 1px solid var(--border-color); border
 .modal-footer { display: flex; justify-content: flex-end; gap: 10px; padding: 12px 20px; border-top: 1px solid var(--border-color); }
 .upload-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
 .upload-input { flex: 1; min-width: 240px; }
+.model-options { display: grid; grid-template-columns: repeat(2, minmax(240px, 1fr)); gap: 8px; }
+.model-option { display: flex; gap: 8px; align-items: center; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); font-size: 13px; color: var(--text-primary); cursor: pointer; }
+.model-option.checked { border-color: var(--color-primary, #4c8dff); background: var(--bg-card-hover); }
+.model-option input { width: auto; padding: 0; }
+.metric-block + .metric-block { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--border-color); }
 .progress-track { height: 4px; background: var(--bg-tag); border-radius: 2px; overflow: hidden; }
 .progress-bar { height: 100%; width: 30%; background: var(--color-primary, #4c8dff); animation: indeterminate 1.2s infinite ease-in-out; }
 @keyframes indeterminate { 0% { transform: translateX(-100%); } 100% { transform: translateX(400%); } }

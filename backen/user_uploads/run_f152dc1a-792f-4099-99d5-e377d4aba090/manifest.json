@@ -1,0 +1,67 @@
+{
+  "package_version": "user-training-v1",
+  "status": "experimental",
+  "default_model": "logistic_regression",
+  "models": {
+    "logistic_regression": {
+      "version": "user-custom-v1-run",
+      "artifact": "models/logistic_regression/model.joblib",
+      "sha256": "8fe2998f8f30f94316b5988bdc5e8a4d7b25bbb0a13d50d2aa698e459d1bdc04",
+      "threshold": 0.5549019000630213,
+      "parameters": {
+        "C": 10,
+        "class_weight": "balanced",
+        "dual": false,
+        "fit_intercept": true,
+        "intercept_scaling": 1,
+        "l1_ratio": 0.0,
+        "max_iter": 5000,
+        "n_jobs": null,
+        "penalty": "deprecated",
+        "random_state": 42,
+        "solver": "lbfgs",
+        "tol": 0.0001,
+        "verbose": 0,
+        "warm_start": false
+      },
+      "feature_schema_version": "team-kamei14-v1"
+    },
+    "random_forest": {
+      "version": "user-custom-v1-run",
+      "artifact": "models/random_forest/model.joblib",
+      "sha256": "1433339dd21e52eb28c8930f4e9fd7ccc3115e891ba7e1baa199643540d578ff",
+      "threshold": 0.2904067447533247,
+      "parameters": {
+        "bootstrap": true,
+        "ccp_alpha": 0.0,
+        "class_weight": null,
+        "criterion": "gini",
+        "max_depth": 4,
+        "max_features": "sqrt",
+        "max_leaf_nodes": null,
+        "max_samples": null,
+        "min_impurity_decrease": 0.0,
+        "min_samples_leaf": 5,
+        "min_samples_split": 2,
+        "min_weight_fraction_leaf": 0.0,
+        "monotonic_cst": null,
+        "n_estimators": 100,
+        "n_jobs": 1,
+        "oob_score": false,
+        "random_state": 42,
+        "verbose": 0,
+        "warm_start": false
+      },
+      "feature_schema_version": "team-kamei14-v1"
+    }
+  },
+  "dataset_version": "user-custom-v1",
+  "source_sha256": "073b32bbe3db318df87d247d092cfe361c8980b11d8a35ae56d122f950901a53",
+  "splits_sha256": "3acccbc13b9460de10fa7a4021d5ffe9872f1b2955282d10864cd52f6a2bf90e",
+  "runtime": {
+    "numpy": "2.5.1",
+    "sklearn": "1.9.1",
+    "joblib": "1.6.0"
+  },
+  "explanation_available": false
+}

@@ -1,0 +1,31 @@
+{
+  "knn": {
+    "ap": 0.22067268747681085,
+    "roc_auc": 0.598283509115038,
+    "precision": 0.1942675159235669,
+    "recall": 0.5922330097087378,
+    "f1": 0.29256594724220625,
+    "budget": {
+      "budget": 11940.0,
+      "positives": 103,
+      "rows": 659,
+      "rule": "Stable descending score; whole commits; skip if cost exceeds remaining budget and continue.",
+      "results": {
+        "strict_prefix": {
+          "reviewed": 169,
+          "found": 39,
+          "spent": 11089.0,
+          "recall": 0.3786407766990291,
+          "skipped": 0
+        },
+        "skip_over_budget": {
+          "reviewed": 214,
+          "found": 43,
+          "spent": 11940.0,
+          "recall": 0.4174757281553398,
+          "skipped": 445
+        }
+      }
+    }
+  }
+}

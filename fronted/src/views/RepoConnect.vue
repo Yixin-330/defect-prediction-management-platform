@@ -16,9 +16,13 @@
           <p class="form-hint mt-8">仅需要代码读取权限</p>
         </div>
 
+        <div v-if="projectName" class="text-sm text-secondary mb-16">
+          将归属项目：{{ projectName }}（项目 ID {{ projectId }}）
+        </div>
+
         <div class="form-actions">
-          <button class="btn btn-primary" :disabled="submitting" @click="handleClone">
-            {{ submitting ? '克隆中...' : '连接仓库' }}
+          <button class="btn btn-primary" :disabled="submitting || polling" @click="handleClone">
+            {{ buttonText }}
           </button>
         </div>
       </div>
@@ -26,7 +30,10 @@
 
     <div v-if="result" class="card p-20 mt-16">
       <div class="section-title mb-16">连接结果</div>
-      <InfoAlert :type="result.error ? 'error' : 'success'">{{ result.message }}</InfoAlert>
+      <InfoAlert :type="result.error ? 'error' : (result.pending ? 'info' : 'success')">{{ result.message }}</InfoAlert>
+      <div v-if="taskState" class="text-sm text-secondary mt-8">
+        后台任务状态：{{ statusLabel }}<span v-if="taskState.message"> · {{ taskState.message }}</span>
+      </div>
       <div v-if="result.total_commits_saved" class="text-sm text-secondary mt-8">
         共保存 {{ result.total_commits_saved }} 条提交记录
       </div>
@@ -62,10 +69,11 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import InfoAlert from '@/components/common/InfoAlert.vue'
-import { cloneRepo, getRepoCommits } from '@/api/project'
+import { cloneRepoAsync, getRepoCommits } from '@/api/project'
 import { getPrediction } from '@/api/prediction'
+import { useTaskPolling } from '@/composables/useTaskPolling'
 import { ensureProject } from '@/utils/dataSync'
 
 const repoUrl = ref('')
@@ -76,6 +84,33 @@ const generateProgress = ref(0)
 const generateTotal = ref(0)
 const generateDone = ref(false)
 const generateDoneCount = ref(0)
+const projectId = ref(null)
+const projectName = ref('')
+
+const { taskState, polling, poll } = useTaskPolling()
+
+const statusText = {
+  pending: '排队中',
+  processing: '克隆解析中',
+  success: '已完成',
+  failed: '失败',
+  error: '失败'
+}
+const statusLabel = computed(() => statusText[(taskState.value && taskState.value.status) || ''] || '未知')
+const buttonText = computed(() => {
+  if (polling.value) return `后台${statusLabel.value}...`
+  return submitting.value ? '提交中...' : '连接仓库'
+})
+
+onMounted(async () => {
+  try {
+    const project = await ensureProject()
+    projectId.value = project && project.id
+    projectName.value = (project && project.name) || ''
+  } catch (e) {
+    // 项目获取失败时仍允许提交，下方会再次尝试
+  }
+})
 
 async function handleClone() {
   if (!repoUrl.value) return
@@ -83,39 +118,59 @@ async function handleClone() {
   result.value = null
   generating.value = false
   generateDone.value = false
+  taskState.value = null
   try {
-    const cloneRes = await cloneRepo(repoUrl.value)
+    // 先确定项目，把 project_id 作为 query 参数传给后端，保证仓库归属正确
+    const project = await ensureProject(repoUrl.value)
+    projectId.value = project && project.id
+    projectName.value = (project && project.name) || ''
+
+    const res = await cloneRepoAsync(repoUrl.value, projectId.value)
+    if (!res || !res.task_id) throw new Error('后端未返回任务号')
     result.value = {
-      message: cloneRes.message || '仓库解析并保存成功',
-      total_commits_saved: cloneRes.total_commits_saved || 0,
-      error: false
+      message: `克隆任务已提交（任务号 ${res.task_id.slice(0, 8)}），正在后台处理`,
+      error: false,
+      pending: true
     }
 
-    const repoId = cloneRes.repository_id
-    if (repoId) {
-      generating.value = true
-      const repoData = await getRepoCommits(repoId)
-      const commits = repoData.commits || []
-      generateTotal.value = commits.length
-      generateProgress.value = 0
-      let count = 0
-      for (const commit of commits) {
-        try {
-          await getPrediction(commit.id)
-          count++
-        } catch (e) {
-          // skip
-        }
-        generateProgress.value++
+    poll(res.task_id, async (finalState) => {
+      if (!finalState || finalState.status !== 'success') {
+        result.value = { message: (finalState && finalState.message) || '克隆失败', error: true }
+        submitting.value = false
+        return
       }
-      generateDoneCount.value = count
-      generateDone.value = true
-      generating.value = false
-      await ensureProject(repoUrl.value)
-    }
+      result.value = { message: finalState.message || '仓库解析并保存成功', error: false }
+      const repoId = finalState.repository_id
+      if (repoId) {
+        generating.value = true
+        try {
+          const repoData = await getRepoCommits(repoId)
+          const commits = repoData.commits || []
+          result.value.total_commits_saved = commits.length
+          generateTotal.value = commits.length
+          generateProgress.value = 0
+          let count = 0
+          for (const commit of commits) {
+            try {
+              await getPrediction(commit.id)
+              count++
+            } catch (e) {
+              // 单条预测失败不影响其余提交
+            }
+            generateProgress.value++
+          }
+          generateDoneCount.value = count
+          generateDone.value = true
+        } catch (e) {
+          result.value.message += `（读取提交列表失败：${e.message || '未知错误'}）`
+        } finally {
+          generating.value = false
+        }
+      }
+      submitting.value = false
+    })
   } catch (e) {
     result.value = { message: e.message || '连接失败', error: true }
-  } finally {
     submitting.value = false
   }
 }

@@ -35,15 +35,17 @@ app.add_middleware(
 import os
 import sys
 import shutil
-from fastapi import File, UploadFile
+from fastapi import File, UploadFile, Form
 
 
 sys.path.append(os.path.abspath("jit-model-handoff-v1"))
 from adapter import Predictor, ModelError
 
-sys.path.append(os.path.abspath("ml/training"))
+# 必须插到最前：user_training.py 内部 `from train_validation import REGISTRY` 要拿到
+# ml/training 下的 8 模型注册表；若只 append，会被 backen/train_validation.py 的旧版（2 模型）抢先。
+sys.path.insert(0, os.path.abspath("ml/training"))
 try:
-    from user_training import train_dataset, TrainingError
+    from user_training import train_dataset, TrainingError, REGISTRY
     print("✅ 真实训练引擎加载成功！")
 except Exception as e:
     print(f"⚠️ 训练引擎加载失败: {e}")
@@ -742,11 +744,21 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 @app.post("/models/train-upload")
 async def train_with_uploaded_file(
     background_tasks: BackgroundTasks,
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    model_ids: str = Form("logistic_regression")
 ):
     # 1. 检查文件格式
     if not file.filename.endswith('.csv'):
         raise HTTPException(status_code=400, detail="只支持 CSV 格式的文件")
+
+    # 2. 解析并校验所选模型，只允许训练引擎注册表中的 8 个算法
+    selected = list(dict.fromkeys(m.strip() for m in model_ids.split(',') if m.strip()))
+    invalid = [m for m in selected if m not in REGISTRY]
+    if not selected or invalid:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的模型: {', '.join(invalid) if invalid else '未选择模型'}；可选: {', '.join(REGISTRY)}"
+        )
 
     import uuid
     task_id = str(uuid.uuid4())
@@ -762,46 +774,46 @@ async def train_with_uploaded_file(
     
     # 4. 👇 丢入后台异步执行真实的训练函数
     task_status_db[task_id] = {"status": "pending", "message": "文件已接收，正在排队"}
-    background_tasks.add_task(run_user_training, file_location, output_dir, task_id)
+    background_tasks.add_task(run_user_training, file_location, output_dir, task_id, selected)
     
     return {
         "task_id": task_id,
+        "models": selected,
         "message": "文件已成功上传，正在后台进行数据校验和模型训练，请通过 /tasks/{task_id} 查询进度"
     }
 
-def run_user_training(csv_path: str, output_dir: str, task_id: str):
+def run_user_training(csv_path: str, output_dir: str, task_id: str, model_ids: list = None):
+    model_ids = model_ids or ["logistic_regression"]
     task_status_db[task_id] = {"status": "processing", "message": "正在校验数据并训练模型..."}
     try:
-        # 真实调用组长的训练引擎
+        # 真实调用组长的训练引擎，训练用户勾选的全部模型
         train_dataset(
             csv_path, output_dir,
             dataset_version="user-custom-v1", feature_schema_version="team-kamei14-v1",
-            models=("logistic_regression",), mode="per_project"
+            models=tuple(model_ids), mode="per_project"
         )
         
         # 👇 训练完成后，去读取真实的评估指标和模型信息
         metrics = {}
-        model_id = "logistic_regression"
+        model_id = model_ids[0]
         
         metrics_path = os.path.join(output_dir, "metrics.json")
         if os.path.exists(metrics_path):
             with open(metrics_path, "r", encoding="utf-8") as f:
                 metrics = json.load(f)
                 
-        # 如果有 run.json，也可以从里面拿一些信息
-        run_path = os.path.join(output_dir, "run.json")
-        if os.path.exists(run_path):
-            with open(run_path, "r", encoding="utf-8") as f:
-                run_info = json.load(f)
-                # 假设组长的 run.json 里有 models 列表
-                if run_info.get("models"):
-                    model_id = run_info["models"][0] 
+        # 从真实训练产物 manifest.json 读取默认模型，与产物保持一致
+        manifest_path = os.path.join(output_dir, "manifest.json")
+        if os.path.exists(manifest_path):
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                model_id = json.load(f).get("default_model") or model_id
 
         # 把真实数据回填给前端
         task_status_db[task_id] = {
             "status": "success", 
-            "message": "模型训练完成",
+            "message": f"模型训练完成（{len(model_ids)} 个模型）",
             "model_id": model_id,
+            "models": model_ids,
             "metrics": metrics,  # 👈 前端可以直接拿这个画图表
             "output_dir": output_dir
         }
