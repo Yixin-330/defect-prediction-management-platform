@@ -173,7 +173,8 @@ async function loadData(forceRefresh = false) {
 
 async function handleModelChange() {
   switching.value = true
-  // 后端对已有预测走缓存、忽略 model_id，必须 force_refresh=true 才会用新模型重新推理
+  // 后端缓存键已含 model_id，切换模型不会命中其他模型的缓存；
+  // 这里仍传 force_refresh=true，强制重新推理以取该模型的最新结果。
   await loadData(true)
   switching.value = false
 }

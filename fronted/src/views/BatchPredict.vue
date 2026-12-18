@@ -40,7 +40,10 @@
       <div class="card p-20 mt-16">
         <div class="table-header">
           <span class="section-title">预测结果</span>
-          <span class="text-sm text-secondary">共 {{ results.length }} 条 · 按风险降序</span>
+          <span class="text-sm text-secondary">
+            共 {{ results.length }} 条 · 按风险降序
+            <template v-if="batchStats.total">｜总计 {{ batchStats.total }} · 成功 {{ batchStats.successful }} · 失败 {{ batchStats.failed }}</template>
+          </span>
         </div>
         <EmptyState v-if="!results.length" text="暂无预测结果，执行批量预测后将在此展示" icon="📋" />
         <table v-else class="data-table">
@@ -61,6 +64,36 @@
             </tr>
           </tbody>
         </table>
+      </div>
+
+      <div class="card p-20 mt-16" v-if="batchStats.failed > 0">
+        <div class="table-header">
+          <span class="section-title">失败明细</span>
+          <span class="text-sm text-secondary">{{ batchStats.failed }} 条提交被模型拒绝</span>
+        </div>
+        <InfoAlert v-if="!failures.length" type="warning">
+          后端返回了 {{ batchStats.failed }} 条失败记录，但本次响应未包含逐条失败明细。
+        </InfoAlert>
+        <template v-else>
+          <table class="data-table">
+            <thead>
+              <tr><th>提交ID</th><th>错误码</th><th>失败原因</th></tr>
+            </thead>
+            <tbody>
+              <tr v-for="(row, i) in failures" :key="`${row.commit_id}-${i}`">
+                <td class="mono">{{ row.commit_id }}</td>
+                <td>
+                  <span class="error-code">{{ row.error_code || '-' }}</span>
+                  <span v-if="errorCodeLabel(row.error_code)" class="error-code-label">{{ errorCodeLabel(row.error_code) }}</span>
+                </td>
+                <td class="error-message">{{ row.error_message || '未提供原因' }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <p class="failure-note" v-if="failures.length < batchStats.failed">
+            后端最多返回 50 条逐条明细，此处展示前 {{ failures.length }} 条；其余 {{ batchStats.failed - failures.length }} 条仅计入失败数。
+          </p>
+        </template>
       </div>
 
       <InfoAlert type="info" class="mt-16">
@@ -89,8 +122,18 @@ const selectedRepoId = ref(null)
 const selectedModel = ref(DEFAULT_MODEL_ID)
 const predicting = ref(false)
 const results = ref([])
+const failures = ref([])
+const batchStats = ref({ total: 0, successful: 0, failed: 0 })
 const batchMessage = ref('')
 const batchError = ref(false)
+
+const ERROR_CODE_LABELS = {
+  INVALID_FEATURES: '特征不合规',
+  INFERENCE_FAILED: '推理失败',
+  INVALID_SCHEMA: '特征契约不符',
+  MODEL_NOT_FOUND: '模型不存在'
+}
+function errorCodeLabel(code) { return ERROR_CODE_LABELS[code] || '' }
 
 function scoreBarStyle(score) {
   const pct = Math.max(0, Math.min(1, score || 0)) * 100
@@ -120,15 +163,27 @@ async function handleBatchPredict() {
   batchMessage.value = ''
   batchError.value = false
   results.value = []
+  failures.value = []
+  batchStats.value = { total: 0, successful: 0, failed: 0 }
   try {
     const res = await batchPredict(selectedRepoId.value, selectedModel.value)
     batchMessage.value = res.message || '批量预测完成'
     const data = res.data || []
     data.sort((a, b) => (b.risk_score || 0) - (a.risk_score || 0))
     results.value = data
+    // 后端返回逐条失败明细 failures[]（commit_id / error_code / error_message），
+    // 最多 50 条；同时用 total/successful/failed 展示完整统计，避免只看到"N 条被拒绝"。
+    failures.value = Array.isArray(res.failures) ? res.failures : []
+    batchStats.value = {
+      total: res.total ?? data.length,
+      successful: res.successful ?? data.length,
+      failed: res.failed ?? failures.value.length
+    }
   } catch (e) {
     batchMessage.value = e.detail || e.message || '批量预测失败'
     batchError.value = true
+    failures.value = []
+    batchStats.value = { total: 0, successful: 0, failed: 0 }
   } finally {
     predicting.value = false
   }
@@ -156,4 +211,8 @@ onMounted(loadRepos)
 .mb-16 { margin-bottom: 16px; }
 .field-label { display: block; font-size: 13px; color: var(--text-secondary); margin-bottom: 6px; }
 .form-hint { font-size: 12px; color: var(--text-tertiary); line-height: 1.5; }
+.error-code { font-family: ui-monospace, monospace; font-size: 12px; color: var(--color-high-risk, #ef4444); }
+.error-code-label { margin-left: 8px; font-size: 12px; color: var(--text-tertiary); }
+.error-message { color: var(--text-secondary); word-break: break-word; }
+.failure-note { font-size: 12px; color: var(--text-tertiary); margin-top: 12px; }
 </style>

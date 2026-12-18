@@ -1,6 +1,7 @@
 import request from './request'
 
-// 后端对已有预测会走缓存（不看 model_id），切换模型时必须同时 force_refresh=true 才会重新推理。
+// 后端缓存键已包含 model_id，不同模型的预测各自独立缓存，切换模型不会串缓存。
+// force_refresh=true 仅用于强制重新推理（详情页切换模型时仍传入以取最新结果），不再是区分模型的必要条件。
 export function getPrediction(commitId, modelId, forceRefresh = false) {
   const params = {}
   if (modelId) params.model_id = modelId
