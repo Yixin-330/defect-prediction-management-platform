@@ -41,7 +41,9 @@ from fastapi import File, UploadFile
 sys.path.append(os.path.abspath("jit-model-handoff-v1"))
 from adapter import Predictor, ModelError
 
-sys.path.append(os.path.abspath("ml/training"))
+# 必须置于根目录之前：backen/ 下存在旧版 train_validation.py（仅注册 2 个算法），
+# 若用 append 会被优先命中，导致 random_forest / rbf_svm 被误判为不支持。
+sys.path.insert(0, os.path.abspath("ml/training"))
 try:
     from user_training import train_dataset, TrainingError
     print("✅ 真实训练引擎加载成功！")
@@ -346,16 +348,19 @@ def get_prediction(
     if commit is None:
         raise HTTPException(status_code=404, detail="提交不存在")
 
-    # 查历史缓存
-    existing = db.query(models.Prediction).filter(models.Prediction.commit_id == commit_id).first()
+    # 查历史缓存：缓存键必须包含 model_id，否则切换模型会命中另一种模型的旧结果
+    existing = db.query(models.Prediction).filter(
+        models.Prediction.commit_id == commit_id,
+        models.Prediction.model_id == model_id
+    ).first()
     if existing and not force_refresh:
         return PredictionResponse(
             commit_id=existing.commit_id, risk_score=existing.risk_score,
             level=existing.level, model_id=existing.model_id,
             predicted_at=existing.predicted_at.isoformat(), explanation_available=bool(existing.explanation_available)
         )
-        
-    # 如果强制刷新，就把旧的记录删掉，或者直接覆盖
+
+    # 强制刷新：只删除该提交 + 该模型的结果，不影响其他模型已生成的预测
     if existing and force_refresh:
         db.delete(existing)
         db.commit()
@@ -595,11 +600,21 @@ def batch_predict(
     model_id: str = "logistic_regression", 
     db: Session = Depends(get_db)
 ):
+    if predictor is None:
+        raise HTTPException(status_code=503, detail="模型不可用，Predictor 加载失败")
+
+    # 先校验模型是否存在，避免用不存在的模型跑完全程却报“成功 0 条”
+    if model_id not in predictor.manifest["models"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的模型: {model_id}，可选: {sorted(predictor.manifest['models'])}"
+        )
+
     commits = db.query(models.Commit).filter(models.Commit.repository_id == repo_id).all()
     if not commits:
         raise HTTPException(status_code=404, detail=f"找不到 repo_id 为 {repo_id} 的提交记录")
 
-    results = []
+    results, failures = [], []
     for commit in commits:
         # 直接走模型推理，不查历史缓存
         real_features = {
@@ -611,7 +626,7 @@ def batch_predict(
         }
 
         request_body = {
-            "feature_schema_version": "jit14-v5-preliminary", 
+            "feature_schema_version": "jit14-v5-preliminary",
             "model_id": model_id,
             "records": [{
                 "project_id": "course-project",
@@ -623,38 +638,56 @@ def batch_predict(
         try:
             result = predictor.predict_batch(request_body)
             record_result = result["results"][0]
-            
-            if record_result["status"] == "success":
-                risk_score = record_result["risk_score"]
-                
-                if risk_score >= 0.7: level = "高"
-                elif risk_score >= 0.4: level = "中"
-                else: level = "低"
 
-                # 存入库里（如果已经有了就删掉旧的）
-                db.query(models.Prediction).filter(models.Prediction.commit_id == commit.id).delete()
-                new_pred = models.Prediction(
-                    commit_id=commit.id, risk_score=risk_score, level=level, 
-                    model_id=model_id, explanation_available=0, predicted_at=datetime.now()
-                )
-                db.add(new_pred)
-                db.commit()
-
-                results.append({
-                    "commit_id": commit.id, 
-                    "risk_score": risk_score, 
-                    "level": level,
-                    "model_id": model_id
+            if record_result["status"] != "success":
+                # 失败必须显式记录并返回原因，不能静默跳过
+                err = record_result.get("error", {})
+                failures.append({
+                    "commit_id": commit.id,
+                    "error_code": err.get("code"),
+                    "error_message": err.get("message")
                 })
+                continue
+
+            risk_score = record_result["risk_score"]
+            if risk_score >= 0.7: level = "高"
+            elif risk_score >= 0.4: level = "中"
+            else: level = "低"
+
+            # 只替换“该提交 + 该模型”的结果，避免误删其他模型的预测
+            db.query(models.Prediction).filter(
+                models.Prediction.commit_id == commit.id,
+                models.Prediction.model_id == model_id
+            ).delete()
+            new_pred = models.Prediction(
+                commit_id=commit.id, risk_score=risk_score, level=level,
+                model_id=model_id, explanation_available=0, predicted_at=datetime.now()
+            )
+            db.add(new_pred)
+            db.commit()
+
+            results.append({
+                "commit_id": commit.id,
+                "risk_score": risk_score,
+                "level": level,
+                "model_id": model_id
+            })
+        except ModelError as e:
+            failures.append({"commit_id": commit.id, "error_code": e.code, "error_message": e.message})
         except Exception as e:
-            print(f"Commit {commit.id} 失败: {e}")
-            db.rollback()
-            continue
-            
-    return {
-        "message": f"成功批量预测 {len(results)} 条记录 (使用模型: {model_id})", 
+            failures.append({"commit_id": commit.id, "error_code": "INFERENCE_FAILED", "error_message": str(e)})
+
+    body = {
+        "message": f"成功批量预测 {len(results)} 条记录 (使用模型: {model_id})",
+        "model_id": model_id,
+        "total": len(commits),
+        "successful": len(results),
+        "failed": len(failures),
         "data": results[:10]
     }
+    if failures:
+        body["failures"] = failures[:50]
+    return body
 
 class DatasetGenerateRequest(BaseModel):
     repo_id: int
@@ -738,21 +771,40 @@ def train_model(request: ModelTrainRequest, background_tasks: BackgroundTasks):
 UPLOAD_DIR = "./user_uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+ALLOWED_TRAIN_MODELS = {
+    "logistic_regression",
+    "random_forest",
+    "rbf_svm",
+    "svm",  # 兼容前端传 svm
+}
+
 @app.post("/models/train-upload")
 async def train_with_uploaded_file(
     background_tasks: BackgroundTasks,
-    file: UploadFile = File(...)
+    file: UploadFile = File(...),
+    model_type: str = "logistic_regression"
+
 ):
     # 1. 检查文件格式
     if not file.filename.endswith('.csv'):
         raise HTTPException(status_code=400, detail="只支持 CSV 格式的文件")
 
-    import uuid
+    if model_type not in ALLOWED_TRAIN_MODELS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的训练算法: {model_type}，可选: {sorted(ALLOWED_TRAIN_MODELS)}"
+        )
+
+    # 兼容前端传 svm
+    if model_type == "svm":
+        model_type = "rbf_svm"
+
     task_id = str(uuid.uuid4())
 
     # 2. 保存文件到安全目录
     safe_filename = f"{task_id}_{file.filename}"
     file_location = os.path.join(UPLOAD_DIR, file.filename)
+
     with open(file_location, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
         
@@ -760,52 +812,73 @@ async def train_with_uploaded_file(
     output_dir = os.path.join(UPLOAD_DIR, f"run_{task_id}")
     
     # 4. 👇 丢入后台异步执行真实的训练函数
-    task_status_db[task_id] = {"status": "pending", "message": "文件已接收，正在排队"}
-    background_tasks.add_task(run_user_training, file_location, output_dir, task_id)
+    task_status_db[task_id] = {
+        "status": "pending", 
+        "message": f"文件已接收，正在排队训练({model_type})"
+    }
+
+    background_tasks.add_task(
+        run_user_training, 
+        file_location, 
+        output_dir, 
+        task_id,
+        model_type
+    )
     
     return {
         "task_id": task_id,
-        "message": "文件已成功上传，正在后台进行数据校验和模型训练，请通过 /tasks/{task_id} 查询进度"
+        "algorithm": model_type,
+        "message": "文件已成功上传，正在后台训练，请通过 /tasks/{task_id} 查询进度"
     }
 
-def run_user_training(csv_path: str, output_dir: str, task_id: str):
-    task_status_db[task_id] = {"status": "processing", "message": "正在校验数据并训练模型..."}
+def run_user_training(csv_path: str, output_dir: str, task_id: str, model_type: str):
+    task_status_db[task_id] = {
+        "status": "processing", 
+        "message": f"正在校验数据并训练模型（{model_type}）..."
+    }
     try:
         # 真实调用组长的训练引擎
         train_dataset(
-            csv_path, output_dir,
-            dataset_version="user-custom-v1", feature_schema_version="team-kamei14-v1",
-            models=("logistic_regression",), mode="per_project"
+            csv_path,
+            output_dir,
+            dataset_version="user-custom-v1", 
+            feature_schema_version="team-kamei14-v1",
+            models=(model_type,),
+            mode="per_project",
+            transform="raw"
         )
         
         # 👇 训练完成后，去读取真实的评估指标和模型信息
         metrics = {}
-        model_id = "logistic_regression"
-        
         metrics_path = os.path.join(output_dir, "metrics.json")
         if os.path.exists(metrics_path):
             with open(metrics_path, "r", encoding="utf-8") as f:
                 metrics = json.load(f)
                 
-        # 如果有 run.json，也可以从里面拿一些信息
-        run_path = os.path.join(output_dir, "run.json")
-        if os.path.exists(run_path):
-            with open(run_path, "r", encoding="utf-8") as f:
-                run_info = json.load(f)
-                # 假设组长的 run.json 里有 models 列表
-                if run_info.get("models"):
-                    model_id = run_info["models"][0] 
+        run_id = os.path.basename(output_dir).replace("run_", "")
 
         # 把真实数据回填给前端
         task_status_db[task_id] = {
             "status": "success", 
             "message": "模型训练完成",
-            "model_id": model_id,
-            "metrics": metrics,  # 👈 前端可以直接拿这个画图表
+            "algorithm": model_type,
+            "model_id": model_type,
+            "run_id": run_id,
+            "metrics": metrics,
             "output_dir": output_dir
         }
+
+    except TrainingError as e:
+        task_status_db[task_id] = {
+            "status": "failed",
+            "message": f"数据校验失败: {str(e)}"
+        }
+
     except Exception as e:
-        task_status_db[task_id] = {"status": "failed", "message": f"训练异常: {str(e)}"}
+        task_status_db[task_id] = {
+            "status": "failed",
+            "message": f"训练异常: {str(e)}"
+        }
 
 @app.get("/models/")
 def list_trained_models():
