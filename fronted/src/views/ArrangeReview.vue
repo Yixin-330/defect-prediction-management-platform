@@ -24,7 +24,7 @@
               <div class="meta-row"><span class="meta-label">风险分数</span><span>{{ prediction.risk_score?.toFixed(4) }}</span></div>
               <div class="meta-row"><span class="meta-label">风险等级</span><span>{{ prediction.level }}</span></div>
               <div class="meta-row"><span class="meta-label">预测模型</span><span>{{ prediction.model_id }}</span></div>
-              <div class="meta-row"><span class="meta-label">模型来源</span><span :style="isRealModel ? 'color:var(--color-success)' : 'color:var(--color-warning)'">{{ isRealModel ? '🤖 机器学习模型' : '📋 规则兜底' }}</span></div>
+              <div class="meta-row"><span class="meta-label">模型来源</span><span :style="isRealModel ? 'color:var(--color-success)' : 'color:var(--color-warning)'">{{ isRealModel ? '🤖 机器学习模型' : '⚠️ 未知来源' }}</span></div>
             </div>
             <InfoAlert :type="isRealModel ? 'success' : 'warning'" class="mt-16">
               {{ modelDescription }}
@@ -69,6 +69,7 @@ import LoadingState from '@/components/common/LoadingState.vue'
 import ErrorState from '@/components/common/ErrorState.vue'
 import { getPrediction } from '@/api/prediction'
 import { createReview } from '@/api/review'
+import { PREDICT_MODELS } from '@/utils/models'
 
 const route = useRoute()
 const router = useRouter()
@@ -80,16 +81,16 @@ const submitError = ref(null)
 const prediction = ref({})
 const form = ref({ handler: '', note: '' })
 
-const isRealModel = computed(() => {
-  const mid = prediction.value.model_id || ''
-  return mid.includes('synthetic') || mid.includes('logistic') || mid.includes('lr')
-})
+const isRealModel = computed(() =>
+  PREDICT_MODELS.some(m => m.value === (prediction.value.model_id || ''))
+)
 
 const modelDescription = computed(() => {
-  if (isRealModel.value) {
-    return '该预测由逻辑回归模型生成，基于14维变更特征计算风险概率。'
+  const hit = PREDICT_MODELS.find(m => m.value === (prediction.value.model_id || ''))
+  if (hit) {
+    return `该预测由冻结模型包中的「${hit.label}」生成，基于提交的 14 维变更特征计算风险概率。`
   }
-  return '模型未加载，使用规则兜底判定风险等级。'
+  return '该记录的模型 ID 不在冻结模型包内，请重新执行预测以获取后端真实检测结果。'
 })
 
 async function loadData() {

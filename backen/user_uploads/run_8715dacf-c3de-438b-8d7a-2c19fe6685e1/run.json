@@ -1,0 +1,100 @@
+{
+  "dataset_version": "user-custom-v1",
+  "source_sha256": "073b32bbe3db318df87d247d092cfe361c8980b11d8a35ae56d122f950901a53",
+  "feature_schema_version": "team-kamei14-v1",
+  "feature_order": [
+    "ns",
+    "nd",
+    "nf",
+    "entropy",
+    "la",
+    "ld",
+    "lt",
+    "fix",
+    "ndev",
+    "age",
+    "nuc",
+    "exp",
+    "rexp",
+    "sexp"
+  ],
+  "split_mode": "per_project",
+  "ratios": [
+    0.7,
+    0.15,
+    0.15
+  ],
+  "boundaries": null,
+  "summary": {
+    "demo_repo": {
+      "train": {
+        "rows": 285,
+        "positive": 57,
+        "first": "2013-11-15T22:47:18+00:00",
+        "last": "2022-03-04T16:44:57+00:00"
+      },
+      "validation": {
+        "rows": 61,
+        "positive": 14,
+        "first": "2022-03-04T16:46:41+00:00",
+        "last": "2023-10-04T13:44:57+00:00"
+      },
+      "test": {
+        "rows": 62,
+        "positive": 9,
+        "first": "2023-10-06T20:53:13+00:00",
+        "last": "2026-10-06T05:35:36+00:00"
+      }
+    },
+    "repo_flask": {
+      "train": {
+        "rows": 1148,
+        "positive": 234,
+        "first": "2010-04-06T11:12:57+00:00",
+        "last": "2019-01-25T08:44:29+00:00"
+      },
+      "validation": {
+        "rows": 246,
+        "positive": 35,
+        "first": "2019-04-15T15:13:07+00:00",
+        "last": "2022-01-27T10:43:42+00:00"
+      },
+      "test": {
+        "rows": 247,
+        "positive": 23,
+        "first": "2022-02-09T20:44:03+00:00",
+        "last": "2026-10-30T15:03:29+00:00"
+      }
+    },
+    "repo_requests": {
+      "train": {
+        "rows": 1644,
+        "positive": 338,
+        "first": "2011-02-13T18:52:37+00:00",
+        "last": "2014-11-12T19:58:03+00:00"
+      },
+      "validation": {
+        "rows": 352,
+        "positive": 54,
+        "first": "2014-11-16T00:58:25+00:00",
+        "last": "2017-05-27T01:28:52+00:00"
+      },
+      "test": {
+        "rows": 353,
+        "positive": 31,
+        "first": "2017-05-27T01:38:23+00:00",
+        "last": "2026-06-09T15:45:59+00:00"
+      }
+    }
+  },
+  "split_sha256": "3acccbc13b9460de10fa7a4021d5ffe9872f1b2955282d10864cd52f6a2bf90e",
+  "seed": 42,
+  "parameters": {},
+  "transform": "raw",
+  "test_evaluated": false,
+  "notes": [
+    "Feature version and label provenance are caller declarations, not verified by CSV validation.",
+    "Per-project time splits can have overlapping calendar periods across projects; this is not global historical forecasting.",
+    "No automatic parameter search; threshold selected on pooled validation F1."
+  ]
+}

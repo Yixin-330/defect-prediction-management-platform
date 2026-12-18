@@ -1,9 +1,5 @@
 import request from './request'
 
-export function trainModel(data) {
-  return request.post('/models/train', data)
-}
-
 export function trainModelUpload(file) {
   const formData = new FormData()
   formData.append('file', file)

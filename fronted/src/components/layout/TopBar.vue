@@ -7,7 +7,7 @@
       </span>
     </div>
     <div class="topbar-right">
-      <span class="demo-badge">原型演示 · 示例数据</span>
+      <span class="demo-badge">实时数据 · 后端检测</span>
       <span class="icon-btn">🔔</span>
       <div class="user-info">
         <span class="user-avatar">林</span>

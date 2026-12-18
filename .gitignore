@@ -29,3 +29,8 @@ Thumbs.db
 # Local model environments and datasets
 .venv/
 data/local/
+
+# 本地数据库备份与工具配置（不上传）
+*.db.bak-*
+.arts/
+.security/

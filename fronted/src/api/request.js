@@ -27,7 +27,11 @@ request.interceptors.response.use(
     } else if (status === 400) {
       message = '请求参数有误'
     } else if (status === -1) {
-      message = '网络异常或服务未启动，请确认后端服务已运行'
+      if (error.code === 'ECONNABORTED' || /timeout/i.test(error.message || '')) {
+        message = '请求超时：后端处理时间过长，请稍后重试或先用提交数较少的仓库验证'
+      } else {
+        message = '网络异常或服务未启动，请确认后端服务已运行'
+      }
     } else {
       message = error.message || '请求失败'
     }

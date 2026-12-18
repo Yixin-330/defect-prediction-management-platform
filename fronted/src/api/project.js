@@ -39,6 +39,10 @@ export function getTaskStatus(taskId) {
 export function getRepoCommits(repoId) {
   return request.get(`/repos/${repoId}/commits`)
 }
+
+export function getRepos() {
+  return request.get('/repos/')
+}
 export function updateProject(projectId, data) {
   return request.put(`/projects/${projectId}`, data)
 }

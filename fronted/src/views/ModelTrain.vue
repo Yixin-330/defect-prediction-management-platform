@@ -8,48 +8,6 @@
     </div>
 
     <div class="card p-20 mt-16">
-      <div class="section-title mb-8">数据集训练（模拟接口，暂不可用）</div>
-      <InfoAlert type="warning" class="mb-16">
-        该入口当前调用的是后端模拟训练接口，返回的指标不是真实结果。真实训练请使用下方「CSV 上传训练」。
-      </InfoAlert>
-      <EmptyState v-if="!datasets.length" text="暂无可用数据集，请先在「数据集与清洗」页生成" icon="📁" />
-      <template v-else>
-        <div class="form-grid">
-          <div class="form-item">
-            <label>数据集版本 <span class="required">*</span></label>
-            <select v-model="form.dataset_id" class="mt-8">
-              <option value="" disabled>请选择数据集</option>
-              <option v-for="d in datasets" :key="d.dataset_id || d.task_id" :value="d.dataset_id || d.task_id">
-                {{ d.dataset_id || d.task_id.slice(0, 8) }}（{{ d.repo_name || '未知仓库' }}）
-              </option>
-            </select>
-          </div>
-          <div class="form-item">
-            <label>模型类型</label>
-            <select v-model="form.model_type" class="mt-8">
-              <option value="logistic_regression">逻辑回归（Logistic Regression）</option>
-            </select>
-          </div>
-        </div>
-        <div class="ratio-row mt-16">
-          <div class="ratio-item">
-            <label>训练集</label>
-            <input v-model.number="form.train_ratio" type="number" step="0.05" readonly />
-          </div>
-          <div class="ratio-item">
-            <label>验证集</label>
-            <input v-model.number="form.val_ratio" type="number" step="0.05" readonly />
-          </div>
-          <div class="ratio-item">
-            <label>测试集</label>
-            <input v-model.number="form.test_ratio" type="number" step="0.05" readonly />
-          </div>
-        </div>
-        <button class="btn btn-secondary mt-16" disabled>模拟训练（不可用）</button>
-      </template>
-    </div>
-
-    <div class="card p-20 mt-16">
       <div class="section-title mb-8">CSV 上传训练（真实训练）</div>
       <p class="form-hint mb-16">上传本地 CSV 数据集直接训练。任务进度由后端返回，指标来自本次训练产物，不做数值估算。</p>
       <div class="upload-row">
@@ -98,22 +56,22 @@
     <div class="card p-20 mt-16">
       <div class="table-header">
         <span class="section-title">模型库</span>
-        <span class="text-sm text-secondary">服务端目录 {{ catalogModels.length }} 条 · 本地记录 {{ localModels.length }} 条</span>
+        <span class="text-sm text-secondary">服务端目录 {{ catalogModels.length }} 条 · 后端真实训练产物</span>
       </div>
-      <p class="form-hint mb-8">服务端记录来自 GET /models/；本地记录仅存于当前浏览器，删除本地记录不会删除服务端模型。</p>
+      <p class="form-hint mb-8">记录来自 GET /models/ 读取的服务端训练产物与验证指标，页面不保存任何本地占位记录。</p>
       <InfoAlert v-if="catalogError" type="error" class="mb-16">
         {{ catalogError }}
         <button class="btn btn-secondary ml-8" :disabled="catalogLoading" @click="loadCatalog">重试</button>
       </InfoAlert>
       <div v-if="catalogLoading" class="text-sm text-secondary mb-8">正在加载后端模型目录...</div>
-      <EmptyState v-if="!allModels.length" text="暂无模型记录，训练完成后将在此展示" icon="🤖" />
+      <EmptyState v-if="!catalogModels.length" text="暂无模型记录，训练完成后将在此展示" icon="🤖" />
       <table v-else class="data-table">
         <thead>
           <tr><th>来源</th><th>模型ID</th><th>算法</th><th>数据集</th><th>验证 AP</th><th>验证 F1</th><th>操作</th></tr>
         </thead>
         <tbody>
-          <tr v-for="m in allModels" :key="m.key">
-            <td><span class="source-tag" :class="m.source">{{ m.source === 'server' ? '服务端' : '仅本地' }}</span></td>
+          <tr v-for="m in catalogModels" :key="m.key">
+            <td><span class="source-tag server">服务端</span></td>
             <td class="mono">{{ m.modelId || m.id || '-' }}</td>
             <td>{{ m.algorithm || '-' }}</td>
             <td class="mono">{{ (m.datasetId || '-').slice(0, 12) }}</td>
@@ -121,8 +79,7 @@
             <td>{{ fmtMetric(m.metrics && m.metrics.f1) }}</td>
             <td class="action-cell">
               <button class="btn btn-link btn-view" @click="openView(m)">查看</button>
-              <button v-if="m.source === 'local'" class="btn btn-link" @click="removeLocalModel(m.id)">移除本地记录</button>
-              <span v-else class="text-sm text-secondary">服务端记录不可删</span>
+              <span class="text-sm text-secondary">服务端记录不可删</span>
             </td>
           </tr>
         </tbody>
@@ -138,12 +95,10 @@
         <div class="modal-body" v-if="viewModel">
           <div class="meta-grid">
             <StatCard label="模型ID" :value="viewModel.modelId || viewModel.id || '-'" />
-            <StatCard label="来源" :value="viewModel.source === 'server' ? '服务端目录' : '仅本地'" />
+            <StatCard label="来源" value="服务端目录" />
             <StatCard label="算法" :value="viewModel.algorithm || '-'" />
             <StatCard label="数据集" :value="(viewModel.datasetId || '-').slice(0, 12)" />
-            <StatCard v-if="viewModel.source === 'local'" label="状态" :value="viewModel.status || '-'" />
-            <StatCard v-if="viewModel.source === 'local'" label="更新时间" :value="formatShortDateTime(viewModel.updatedAt)" />
-            <StatCard v-else label="划分模式" :value="viewModel.splitMode || '-'" />
+            <StatCard label="划分模式" :value="viewModel.splitMode || '-'" />
           </div>
 
           <div class="section-subtitle mt-16 mb-8">验证集指标</div>
@@ -171,7 +126,7 @@
               <div class="config-item"><span class="config-label">测试集比例</span><span class="config-value">{{ fmtRatio(viewModel.ratios[2]) }}</span></div>
             </template>
             <span v-else class="text-sm text-secondary">后端未提供划分比例</span>
-            <div v-if="viewModel.source === 'server'" class="config-item">
+            <div class="config-item">
               <span class="config-label">测试集评估</span>
               <span class="config-value">{{ viewModel.testEvaluated ? '已执行' : '未执行' }}</span>
             </div>
@@ -196,23 +151,12 @@ import StatCard from '@/components/common/StatCard.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
 import { trainModelUpload, fetchModelCatalog } from '@/api/model'
 import { useTaskPolling } from '@/composables/useTaskPolling'
-import { listDatasets, listModels, removeModel } from '@/utils/localStore'
-import { formatShortDateTime } from '@/utils/format'
 
-const datasets = ref([])
 const catalogModels = ref([])
-const localModels = ref([])
 const catalogLoading = ref(false)
 const catalogError = ref('')
 const viewVisible = ref(false)
 const viewModel = ref(null)
-const form = ref({
-  dataset_id: '',
-  model_type: 'logistic_regression',
-  train_ratio: 0.7,
-  val_ratio: 0.15,
-  test_ratio: 0.15
-})
 
 const { taskState: uploadTaskState, poll: uploadPoll } = useTaskPolling()
 
@@ -221,11 +165,6 @@ const uploadFileName = ref('')
 const uploading = ref(false)
 const fileInputRef = ref(null)
 const uploadResult = ref(null)
-
-const allModels = computed(() => [
-  ...catalogModels.value.map(m => ({ ...m, key: `server_${m.id}` })),
-  ...localModels.value.map(m => ({ ...normalizeLocalModel(m), key: `local_${m.task_id}` }))
-])
 
 const isUploadTaskRunning = computed(() => {
   const s = (uploadTaskState.value && uploadTaskState.value.status) || ''
@@ -286,30 +225,16 @@ function normalizeServerModel(m) {
   }
 }
 
-function normalizeLocalModel(m) {
-  const metricSet = resolveMetricSet(m.metrics, m.model_id)
-  const hasRatios = [m.train_ratio, m.val_ratio, m.test_ratio].some(v => v != null)
-  return {
-    source: 'local',
-    id: m.task_id,
-    modelId: m.model_id,
-    algorithm: m.model_type,
-    datasetId: m.dataset_id,
-    metrics: metricSet,
-    budget: metricSet?.budget || null,
-    ratios: hasRatios ? [m.train_ratio, m.val_ratio, m.test_ratio] : null,
-    status: m.status,
-    updatedAt: m.updated_at
-  }
-}
-
 async function loadCatalog() {
   catalogLoading.value = true
   catalogError.value = ''
   try {
     const res = await fetchModelCatalog()
     const list = Array.isArray(res && res.models) ? res.models : []
-    catalogModels.value = list.map(normalizeServerModel)
+    catalogModels.value = list.map((m, i) => ({
+      ...normalizeServerModel(m),
+      key: `server_${m.run_id || m.model_id || i}`
+    }))
   } catch (e) {
     catalogModels.value = []
     catalogError.value = (e && e.message) || '后端模型目录加载失败'
@@ -326,12 +251,6 @@ function openView(m) {
 function closeView() {
   viewVisible.value = false
   viewModel.value = null
-}
-
-function removeLocalModel(taskId) {
-  removeModel(taskId)
-  localModels.value = listModels()
-  if (viewModel.value && viewModel.value.id === taskId) closeView()
 }
 
 function onFileChange(e) {
@@ -376,7 +295,6 @@ async function handleUpload() {
       } else {
         uploadResult.value = null
       }
-      localModels.value = listModels()
     })
   } catch (e) {
     uploadResult.value = null
@@ -386,11 +304,7 @@ async function handleUpload() {
   }
 }
 
-onMounted(() => {
-  datasets.value = listDatasets().filter(d => d.status === 'success')
-  localModels.value = listModels()
-  loadCatalog()
-})
+onMounted(loadCatalog)
 </script>
 
 <style scoped>

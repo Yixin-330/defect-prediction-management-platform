@@ -27,7 +27,7 @@
         <StatCard :value="summary.total_commits || 0" label="总提交数" />
         <StatCard :value="summary.high_risk_commits || 0" label="高风险提交" danger />
         <StatCard :value="summary.total_repos || 0" label="仓库数" primary />
-        <StatCard :value="summary.abnormal_comits || 0" label="异常提交" />
+        <StatCard :value="summary.predicted_commits || 0" label="已预测提交" />
       </div>
 
       <div class="card p-20 mt-24">
@@ -65,7 +65,7 @@ import ErrorState from '@/components/common/ErrorState.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import RiskTrendChart from '@/components/charts/RiskTrendChart.vue'
 import { getDashboardSummary, getProjects, getProjectPredictions } from '@/api/project'
-import { formatDateTime, buildTrendFromCommits, buildTrendFromPredictions } from '@/utils/format'
+import { formatDateTime, buildTrendFromBackend, buildTrendFromPredictions } from '@/utils/format'
 
 const loading = ref(true)
 const error = ref(null)
@@ -102,10 +102,10 @@ async function loadData() {
         }
         trendData.value = buildTrendFromPredictions(preds)
       } catch (e) {
-        trendData.value = buildTrendFromCommits(res.recent_commits)
+        trendData.value = buildTrendFromBackend(res.risk_trend)
       }
     } else {
-      trendData.value = buildTrendFromCommits(res.recent_commits)
+      trendData.value = buildTrendFromBackend(res.risk_trend)
     }
 
   } catch (e) {

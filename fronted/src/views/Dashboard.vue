@@ -39,7 +39,7 @@
         <StatCard :value="summary.total_commits || 0" label="已同步提交" :sub="`总仓库 ${summary.total_repos || 0}`" />
         <StatCard :value="summary.high_risk_commits || 0" label="高风险提交" sub="按风险分数优先安排" danger />
         <StatCard :value="summary.total_projects || 0" label="项目总数" sub="开发团队" primary />
-        <StatCard :value="summary.abnormal_comits || 0" label="异常提交" sub="低信息量提交" />
+        <StatCard :value="summary.predicted_commits || 0" label="已预测提交" sub="后端模型检测产出" />
       </div>
 
       <div class="two-col mt-24">
@@ -95,7 +95,7 @@ import LoadingState from '@/components/common/LoadingState.vue'
 import ErrorState from '@/components/common/ErrorState.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import RiskTrendChart from '@/components/charts/RiskTrendChart.vue'
-import { levelFromBackend, buildTrendFromCommits, buildTrendFromPredictions } from '@/utils/format'
+import { levelFromBackend, buildTrendFromBackend, buildTrendFromPredictions } from '@/utils/format'
 import { getRankingWithFallback } from '@/utils/dataSync'
 import { getProjectPredictions } from '@/api/project'
 
@@ -132,10 +132,10 @@ async function loadData() {
         const predData = await getProjectPredictions(proj.id)
         trendData.value = buildTrendFromPredictions(predData.predictions)
       } catch (e) {
-        trendData.value = buildTrendFromCommits(sum.recent_commits)
+        trendData.value = buildTrendFromBackend(sum.risk_trend)
       }
     } else {
-      trendData.value = buildTrendFromCommits(sum.recent_commits)
+      trendData.value = buildTrendFromBackend(sum.risk_trend)
     }
   } catch (e) {
     error.value = e.message || '加载失败'

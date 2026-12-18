@@ -46,11 +46,18 @@
 
       <div class="card p-20 mt-24">
         <div class="section-title mb-16">算法模型信息</div>
+        <div class="model-switch-row">
+          <label class="field-label">切换预测模型（8 个冻结模型）</label>
+          <select v-model="selectedModel" class="model-select" :disabled="switching" @change="handleModelChange">
+            <option v-for="m in PREDICT_MODELS" :key="m.value" :value="m.value">{{ m.label }}</option>
+          </select>
+          <span v-if="switching" class="text-sm text-secondary">重新预测中...</span>
+        </div>
         <div class="model-info-grid">
           <div class="model-info-item">
             <span class="meta-label">模型来源</span>
-            <span class="model-source" :class="isRealModel ? 'real' : 'mock'">
-              {{ isRealModel ? '🤖 机器学习模型' : '📋 规则兜底' }}
+            <span class="model-source" :class="isRealModel ? 'real' : 'unknown'">
+              {{ isRealModel ? '🤖 机器学习模型' : '⚠️ 未知来源' }}
             </span>
           </div>
           <div class="model-info-item">
@@ -97,9 +104,11 @@ import RiskTag from '@/components/common/RiskTag.vue'
 import InfoAlert from '@/components/common/InfoAlert.vue'
 import LoadingState from '@/components/common/LoadingState.vue'
 import ErrorState from '@/components/common/ErrorState.vue'
+import EmptyState from '@/components/common/EmptyState.vue'
 import { getPrediction } from '@/api/prediction'
 import { getCommitDiff } from '@/api/batch'
 import { levelFromBackend, formatDateTime } from '@/utils/format'
+import { PREDICT_MODELS, DEFAULT_MODEL_ID } from '@/utils/models'
 
 const route = useRoute()
 const id = route.params.id
@@ -107,6 +116,8 @@ const loading = ref(true)
 const error = ref(null)
 const notFound = ref(false)
 const prediction = ref({})
+const selectedModel = ref(DEFAULT_MODEL_ID)
+const switching = ref(false)
 const diffLoading = ref(false)
 const diffError = ref(null)
 const diffText = ref('')
@@ -125,37 +136,49 @@ async function loadDiff() {
   }
 }
 
-const isRealModel = computed(() => {
-  const mid = prediction.value.model_id || ''
-  return mid.includes('synthetic') || mid.includes('logistic') || mid.includes('lr')
-})
+const isRealModel = computed(() =>
+  PREDICT_MODELS.some(m => m.value === (prediction.value.model_id || ''))
+)
 
 const modelDescription = computed(() => {
-  if (isRealModel.value) {
-    return '该预测由逻辑回归模型生成，基于提交的变更特征（修改规模、熵、开发者经验等14维特征）计算风险概率。'
+  const mid = prediction.value.model_id || ''
+  const hit = PREDICT_MODELS.find(m => m.value === mid)
+  if (hit) {
+    return `该预测由冻结模型包中的「${hit.label}」生成，基于提交的 14 维变更特征计算风险概率。`
   }
-  return '模型未加载或加载失败，当前使用规则兜底：包含 fix/bug 关键词的提交判为高风险，提交信息过短判为中风险，其余为低风险。'
+  return '该记录的模型 ID 不在冻结模型包内，请重新执行预测以获取后端真实检测结果。'
 })
 
-async function loadData() {
+async function loadData(forceRefresh = false) {
   loading.value = true
   error.value = null
   notFound.value = false
   try {
-    prediction.value = await getPrediction(id)
+    prediction.value = await getPrediction(id, selectedModel.value, forceRefresh)
+    // 若返回的是缓存记录，同步下拉框到该记录真实使用的模型，避免显示与数据不一致
+    if (prediction.value.model_id && PREDICT_MODELS.some(m => m.value === prediction.value.model_id)) {
+      selectedModel.value = prediction.value.model_id
+    }
     loadDiff()
   } catch (e) {
     if (e.code === 404 || (e.message || '').includes('404') || (e.message || '').includes('Not Found')) {
       notFound.value = true
     } else {
-      error.value = e.message || '加载失败'
+      error.value = e.detail || e.message || '加载失败'
     }
   } finally {
     loading.value = false
   }
 }
 
-onMounted(loadData)
+async function handleModelChange() {
+  switching.value = true
+  // 后端对已有预测走缓存、忽略 model_id，必须 force_refresh=true 才会用新模型重新推理
+  await loadData(true)
+  switching.value = false
+}
+
+onMounted(() => loadData(false))
 </script>
 
 <style scoped>
@@ -167,11 +190,14 @@ onMounted(loadData)
 .meta-label { color: var(--text-tertiary); min-width: 80px; }
 .risk-score-card { text-align: center; }
 .risk-score { font-size: 48px; font-weight: 700; color: var(--color-high-risk); line-height: 1; margin: 8px 0 12px; }
+.model-switch-row { margin-bottom: 16px; display: flex; flex-direction: column; gap: 6px; }
+.field-label { font-size: 13px; color: var(--text-secondary); }
+.model-select { max-width: 360px; padding: 8px 12px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--text-primary); font-size: 14px; }
 .model-info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .model-info-item { display: flex; flex-direction: column; gap: 4px; }
 .model-source { font-size: 14px; font-weight: 500; }
 .model-source.real { color: var(--color-success); }
-.model-source.mock { color: var(--color-warning); }
+.model-source.unknown { color: var(--color-warning); }
 .mt-24 { margin-top: 24px; }
 .mt-16 { margin-top: 16px; }
 .diff-block { background: var(--bg-code, #0d1117); color: var(--text-primary); padding: 16px; border-radius: var(--radius-sm); overflow: auto; max-height: 480px; font-size: 12px; line-height: 1.6; font-family: ui-monospace, monospace; border: 1px solid var(--border-color); }

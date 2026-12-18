@@ -33,12 +33,13 @@ export function statusFromBackend(status) {
 }
 
 export function buildTrendFromBackend(riskTrend) {
+  // 数据来自后端 /dashboard/summary 按预测日期聚合的真实等级分布
   if (!riskTrend || !riskTrend.length) return []
   return riskTrend.map(item => ({
     date: item.date ? item.date.slice(5, 10) : '未知',
     high: item.risk_count || 0,
-    mid: 0,
-    low: 0
+    mid: item.mid_count || 0,
+    low: item.low_count || 0
   }))
 }
 
@@ -51,24 +52,6 @@ export function buildTrendFromPredictions(predictions) {
     if (p.level === '高') grouped[date].high++
     else if (p.level === '中') grouped[date].mid++
     else if (p.level === '低') grouped[date].low++
-  }
-  return Object.values(grouped).sort((a, b) => a.date.localeCompare(b.date))
-}
-
-export function buildTrendFromCommits(commits) {
-  if (!commits || !commits.length) return []
-  const grouped = {}
-  for (const c of commits) {
-    const date = c.date ? c.date.slice(5, 10) : '未知'
-    if (!grouped[date]) grouped[date] = { date, high: 0, mid: 0, low: 0 }
-    const msg = (c.message || '').toLowerCase()
-    if (msg.includes('fix') || msg.includes('bug')) {
-      grouped[date].high++
-    } else if ((c.message || '').length < 10) {
-      grouped[date].mid++
-    } else {
-      grouped[date].low++
-    }
   }
   return Object.values(grouped).sort((a, b) => a.date.localeCompare(b.date))
 }
