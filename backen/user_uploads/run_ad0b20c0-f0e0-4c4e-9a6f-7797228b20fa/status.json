@@ -1,0 +1,9 @@
+{
+  "state": "success",
+  "dataset_version": "user-custom-v1",
+  "models": [
+    "random_forest",
+    "logistic_regression",
+    "rbf_svm"
+  ]
+}

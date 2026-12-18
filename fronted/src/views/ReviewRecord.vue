@@ -55,7 +55,15 @@
               <td>{{ formatDateTime(r.created_at) }}</td>
               <td>
                 <button v-if="r.status === '待审查'" class="btn btn-text" @click="updateStatus(r, '处理中')">开始处理</button>
-                <button v-if="r.status === '处理中'" class="btn btn-text" @click="updateStatus(r, '已处理')">标记完成</button>
+                <template v-if="r.status === '处理中'">
+                  <select v-model="conclusionDraft[r.id]" class="conclusion-select">
+                    <option value="" disabled>选择结论</option>
+                    <option value="通过">通过</option>
+                    <option value="打回">打回</option>
+                    <option value="需要重构">需要重构</option>
+                  </select>
+                  <button class="btn btn-text" :disabled="!conclusionDraft[r.id]" @click="updateStatus(r, '已处理', conclusionDraft[r.id])">标记完成</button>
+                </template>
               </td>
             </tr>
           </tbody>
@@ -82,6 +90,7 @@ const projects = ref([])
 const statusFilter = ref('')
 const projectFilter = ref('')
 const projectCommitIds = ref(new Set())
+const conclusionDraft = ref({})
 
 function statusStyle(status) {
   const map = {
@@ -133,12 +142,28 @@ async function loadData() {
   }
 }
 
-async function updateStatus(review, newStatus) {
+async function updateStatus(review, newStatus, conclusion) {
   try {
-    await updateReview(review.id, { status: newStatus })
+    const payload = { status: newStatus }
+    // 后端要求：转为"已处理"时必须提供合法结论（通过/打回/需要重构）
+    if (newStatus === '已处理') {
+      if (!conclusion) {
+        error.value = '请先选择审查结论（通过/打回/需要重构）'
+        return
+      }
+      payload.conclusion = conclusion
+    }
+    await updateReview(review.id, payload)
+    if (conclusion) {
+      const next = { ...conclusionDraft.value }
+      delete next[review.id]
+      conclusionDraft.value = next
+    }
+    error.value = null
     loadData()
   } catch (e) {
-    error.value = e.message || '操作失败'
+    // 后端 400 的 detail 写明原因（非法流转/缺 conclusion/终态回退），优先展示
+    error.value = e.detail || e.response?.data?.detail || e.message || '操作失败'
   }
 }
 
@@ -155,5 +180,6 @@ onMounted(loadData)
 .data-table td { font-size: 14px; }
 .data-table tbody tr:hover { background-color: var(--bg-table-hover); }
 .empty-guide { text-align: center; padding: 16px; }
+.conclusion-select { min-width: 96px; margin-right: 8px; padding: 4px 8px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-input); color: var(--text-primary); font-size: 13px; }
 .mb-8 { margin-bottom: 8px; }
 </style>

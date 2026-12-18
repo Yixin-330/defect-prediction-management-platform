@@ -28,16 +28,19 @@ export function cloneRepo(repoUrl) {
   return request.post('/repos/clone', { repo_url: repoUrl })
 }
 
-export function cloneRepoAsync(repoUrl) {
-  return request.post('/repos/clone-async', { repo_url: repoUrl })
-}
-
-export function getTaskStatus(taskId) {
-  return request.get(`/tasks/${taskId}`)
+// 异步克隆：project_id 是后端要求的 query 参数，不传会导致新建仓库不属于任何项目，
+// /projects/{id}/predictions、/projects/{id}/risk-ranking 等接口都查不到它。
+export function cloneRepoAsync(repoUrl, projectId) {
+  const params = projectId ? { project_id: projectId } : {}
+  return request.post('/repos/clone-async', { repo_url: repoUrl }, { params })
 }
 
 export function getRepoCommits(repoId) {
   return request.get(`/repos/${repoId}/commits`)
+}
+
+export function getRepos() {
+  return request.get('/repos/')
 }
 export function updateProject(projectId, data) {
   return request.put(`/projects/${projectId}`, data)

@@ -16,10 +16,16 @@
         <div class="section-title mb-16">选择仓库并执行批量预测</div>
         <EmptyState v-if="!repos.length" text="暂无已连接仓库，请先在「仓库接入」页克隆仓库" icon="⬚" />
         <template v-else>
+          <label class="field-label">目标仓库</label>
           <select v-model="selectedRepoId" class="repo-select">
             <option :value="null" disabled>请选择仓库</option>
-            <option v-for="r in repos" :key="r.id" :value="r.id">{{ r.name || r.url }}（ID: {{ r.id }}）</option>
+            <option v-for="r in repos" :key="r.id" :value="r.id">{{ r.name || r.url }}（仓库ID: {{ r.id }}{{ r.commit_count != null ? ' · ' + r.commit_count + ' 条提交' : '' }}）</option>
           </select>
+          <label class="field-label mt-16">预测模型</label>
+          <select v-model="selectedModel" class="repo-select">
+            <option v-for="m in PREDICT_MODELS" :key="m.value" :value="m.value">{{ m.label }}</option>
+          </select>
+          <p class="form-hint mt-8">8 个模型来自冻结模型包，value 为英文 model_id；仅对已提取真实 14 维特征的仓库有效，特征全为 0 会被模型拒绝（返回 0 条）。</p>
           <div class="form-actions mt-16">
             <button class="btn btn-primary" :disabled="!selectedRepoId || predicting" @click="handleBatchPredict">
               {{ predicting ? '批量预测中...' : '执行批量预测' }}
@@ -58,7 +64,7 @@
       </div>
 
       <InfoAlert type="info" class="mt-16">
-        正式评估使用冻结阈值；界面临时调整阈值属探索性结果，不覆盖正式记录。无标签提交可预测但不可评估。
+        风险等级由后端按模型分数固定阈值划分（≥0.7 高 / ≥0.4 中），与模型包冻结阈值口径不同。无标签提交可预测但不可评估；模型分数是预测概率，不等于已确认缺陷。
       </InfoAlert>
     </template>
   </div>
@@ -71,14 +77,16 @@ import ErrorState from '@/components/common/ErrorState.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import InfoAlert from '@/components/common/InfoAlert.vue'
 import RiskTag from '@/components/common/RiskTag.vue'
-import { getProjects } from '@/api/project'
+import { getRepos } from '@/api/project'
 import { batchPredict } from '@/api/batch'
 import { levelFromBackend } from '@/utils/format'
+import { PREDICT_MODELS, DEFAULT_MODEL_ID } from '@/utils/models'
 
 const repos = ref([])
 const repoLoading = ref(true)
 const repoError = ref(null)
 const selectedRepoId = ref(null)
+const selectedModel = ref(DEFAULT_MODEL_ID)
 const predicting = ref(false)
 const results = ref([])
 const batchMessage = ref('')
@@ -97,7 +105,7 @@ async function loadRepos() {
   repoLoading.value = true
   repoError.value = null
   try {
-    const list = await getProjects()
+    const list = await getRepos()
     repos.value = list || []
   } catch (e) {
     repoError.value = e.message || '加载仓库失败'
@@ -113,13 +121,13 @@ async function handleBatchPredict() {
   batchError.value = false
   results.value = []
   try {
-    const res = await batchPredict(selectedRepoId.value)
+    const res = await batchPredict(selectedRepoId.value, selectedModel.value)
     batchMessage.value = res.message || '批量预测完成'
     const data = res.data || []
     data.sort((a, b) => (b.risk_score || 0) - (a.risk_score || 0))
     results.value = data
   } catch (e) {
-    batchMessage.value = e.message || '批量预测失败'
+    batchMessage.value = e.detail || e.message || '批量预测失败'
     batchError.value = true
   } finally {
     predicting.value = false
@@ -144,5 +152,8 @@ onMounted(loadRepos)
 .score-bar { height: 6px; border-radius: 3px; min-width: 20px; transition: width 0.3s; }
 .score-text { font-size: 13px; font-weight: 500; }
 .mt-16 { margin-top: 16px; }
+.mt-8 { margin-top: 8px; }
 .mb-16 { margin-bottom: 16px; }
+.field-label { display: block; font-size: 13px; color: var(--text-secondary); margin-bottom: 6px; }
+.form-hint { font-size: 12px; color: var(--text-tertiary); line-height: 1.5; }
 </style>

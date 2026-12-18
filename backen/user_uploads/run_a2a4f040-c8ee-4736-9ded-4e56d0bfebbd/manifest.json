@@ -1,0 +1,33 @@
+{
+  "package_version": "user-training-v1",
+  "status": "experimental",
+  "default_model": "knn",
+  "models": {
+    "knn": {
+      "version": "user-custom-v1-run",
+      "artifact": "models/knn/model.joblib",
+      "sha256": "770e3906c001cad6b8a9423b3d68827cfcea69d3fbec773e91fe91bd37ecc4b3",
+      "threshold": 0.3333333333333333,
+      "parameters": {
+        "algorithm": "auto",
+        "leaf_size": 30,
+        "metric": "minkowski",
+        "metric_params": null,
+        "n_jobs": null,
+        "n_neighbors": 3,
+        "p": 1,
+        "weights": "uniform"
+      },
+      "feature_schema_version": "team-kamei14-v1"
+    }
+  },
+  "dataset_version": "user-custom-v1",
+  "source_sha256": "073b32bbe3db318df87d247d092cfe361c8980b11d8a35ae56d122f950901a53",
+  "splits_sha256": "3acccbc13b9460de10fa7a4021d5ffe9872f1b2955282d10864cd52f6a2bf90e",
+  "runtime": {
+    "numpy": "2.5.1",
+    "sklearn": "1.9.1",
+    "joblib": "1.6.0"
+  },
+  "explanation_available": false
+}

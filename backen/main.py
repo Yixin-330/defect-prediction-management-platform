@@ -35,17 +35,17 @@ app.add_middleware(
 import os
 import sys
 import shutil
-from fastapi import File, UploadFile
+from fastapi import File, UploadFile, Form
 
 
 sys.path.append(os.path.abspath("jit-model-handoff-v1"))
 from adapter import Predictor, ModelError
 
-# 必须置于根目录之前：backen/ 下存在旧版 train_validation.py（仅注册 2 个算法），
-# 若用 append 会被优先命中，导致 random_forest / rbf_svm 被误判为不支持。
+# 必须插到最前：user_training.py 内部 `from train_validation import REGISTRY` 要拿到
+# ml/training 下的 8 模型注册表；若只 append，会被 backen/train_validation.py 的旧版（2 模型）抢先。
 sys.path.insert(0, os.path.abspath("ml/training"))
 try:
-    from user_training import train_dataset, TrainingError
+    from user_training import train_dataset, TrainingError, REGISTRY
     print("✅ 真实训练引擎加载成功！")
 except Exception as e:
     print(f"⚠️ 训练引擎加载失败: {e}")
@@ -125,6 +125,25 @@ def delete_project(project_id: int, db: Session = Depends(get_db)):
 # 6. 克隆 Git 仓库并解析提交记录
 class RepoCloneRequest(BaseModel):
     repo_url: str
+
+@app.get("/repos/")
+def list_repos(db: Session = Depends(get_db)):
+    """列出所有已接入仓库，供前端按真实仓库 ID 选择（区别于项目 ID）。"""
+    repos = db.query(models.Repository).order_by(models.Repository.id).all()
+    result = []
+    for repo in repos:
+        commit_count = db.query(models.Commit).filter(
+            models.Commit.repository_id == repo.id
+        ).count()
+        result.append({
+            "id": repo.id,
+            "name": repo.name,
+            "url": repo.url,
+            "project_id": repo.project_id,
+            "cloned_at": repo.cloned_at,
+            "commit_count": commit_count
+        })
+    return result
 
 @app.post("/repos/clone")
 def clone_repo(request: RepoCloneRequest, db: Session = Depends(get_db)):
@@ -288,42 +307,48 @@ def get_task_status(task_id: str):
 # 8. 看板统计接口（供前端画图）
 @app.get("/dashboard/summary")
 def get_dashboard_summary(db: Session = Depends(get_db)):
-    # 1. 总提交数（真实数据）
+    """所有统计均来自后端已入库的真实检测记录，不使用启发式规则或硬编码趋势。"""
     total_commits = db.query(models.Commit).count()
-    
-    # 2. 总仓库数（真实数据）
     total_repos = db.query(models.Repository).count()
-    
-    # 3. 总学生数（真实数据）
     total_projects = db.query(models.Project).count()
+    predicted_commits = db.query(models.Prediction).count()
 
-    # 4. 计算高风险数（Mock 规则：暂时把提交信息里包含 "fix" 或 "bug" 的算作高风险）
-    high_risk_commits = db.query(models.Commit).filter(
-        models.Commit.message.ilike("%fix%") | models.Commit.message.ilike("%bug%")
-    ).count()
+    # 等级由后端按真实模型分数写入，这里直接按 level 统计，保证与页面标签完全一致
+    level_counts = {
+        row[0]: row[1]
+        for row in db.query(models.Prediction.level, func.count(models.Prediction.id))
+        .group_by(models.Prediction.level).all()
+    }
+    high_risk_commits = level_counts.get("高", 0)
+    medium_risk_commits = level_counts.get("中", 0)
+    low_risk_commits = level_counts.get("低", 0)
 
-    # 5. 异常提交数（Mock 规则：提交信息小于 5 个字符的算作“低信息提交”）
-    abnormal_commits = db.query(models.Commit).filter(
-        func.length(models.Commit.message) < 5
-    ).count()
-
-    # 6. 最近 5 条提交（供前端展示列表）
     recent_commits = db.query(models.Commit).order_by(models.Commit.date.desc()).limit(5).all()
 
-    # 7. 组装返回数据
+    # 按预测日期聚合真实等级分布，替换原先 2023-11 的硬编码假数据
+    trend_map = {}
+    for predicted_at, level in db.query(
+        models.Prediction.predicted_at, models.Prediction.level
+    ).all():
+        day = predicted_at.strftime("%Y-%m-%d") if predicted_at else "未知"
+        bucket = trend_map.setdefault(day, {
+            "date": day, "risk_count": 0, "mid_count": 0, "low_count": 0
+        })
+        key = {"高": "risk_count", "中": "mid_count", "低": "low_count"}.get(level)
+        if key:
+            bucket[key] += 1
+    risk_trend = [trend_map[day] for day in sorted(trend_map)]
+
     return {
         "total_commits": total_commits,
         "total_repos": total_repos,
         "total_projects": total_projects,
+        "predicted_commits": predicted_commits,
         "high_risk_commits": high_risk_commits,
-        "abnormal_comits": abnormal_commits,
+        "medium_risk_commits": medium_risk_commits,
+        "low_risk_commits": low_risk_commits,
         "recent_commits": recent_commits,
-        "risk_trend": [  # 徛前端画趋势图的假数据，后续叿替换为真实按周统计
-            {"date": "2023-11-06", "risk_count": 1},
-            {"date": "2023-11-07", "risk_count": 0},
-            {"date": "2023-11-08", "risk_count": 2},
-            {"date": "2023-11-09", "risk_count": 5}
-         ]
+        "risk_trend": risk_trend
     }
 
 # ========== 预测结果接口 ==========
@@ -596,94 +621,120 @@ def read_commit_diff(commit_id: int, db: Session = Depends(get_db)):
 
 @app.post("/repos/{repo_id}/batch-predict")
 def batch_predict(
-    repo_id: int, 
-    model_id: str = "logistic_regression", 
+    repo_id: int,
+    model_id: str = "logistic_regression",
     db: Session = Depends(get_db)
 ):
     if predictor is None:
-        raise HTTPException(status_code=503, detail="模型不可用，Predictor 加载失败")
-
-    # 先校验模型是否存在，避免用不存在的模型跑完全程却报“成功 0 条”
+        raise HTTPException(status_code=503, detail="模型包未加载，无法执行批量预测")
     if model_id not in predictor.manifest["models"]:
-        raise HTTPException(
-            status_code=400,
-            detail=f"不支持的模型: {model_id}，可选: {sorted(predictor.manifest['models'])}"
-        )
+        raise HTTPException(status_code=400, detail=f"未知模型: {model_id}")
 
     commits = db.query(models.Commit).filter(models.Commit.repository_id == repo_id).all()
     if not commits:
         raise HTTPException(status_code=404, detail=f"找不到 repo_id 为 {repo_id} 的提交记录")
 
-    results, failures = [], []
+    # 一次性组装全部 records，按模型包上限分批推理，避免逐条调用 + 逐条 commit。
+    # 旧实现每条提交都单独调用 predict_batch 并 db.commit() 一次，4398 条需要 100 秒以上，
+    # 远超过前端 30 秒的请求超时，导致后端仍在跑、前端却显示"服务未启动"。
+    records = []
     for commit in commits:
-        # 直接走模型推理，不查历史缓存
-        real_features = {
-            "ns": commit.ns, "nd": commit.nd, "nf": commit.nf,
-            "entropy": commit.entropy, "la": commit.la, "ld": commit.ld,
-            "lt": commit.lt, "fix": commit.fix, "ndev": commit.ndev,
-            "age": commit.age, "nuc": commit.nuc, "exp": commit.exp,
-            "rexp": commit.rexp, "sexp": commit.sexp
-        }
+        records.append({
+            "project_id": "course-project",
+            "commit_sha": commit.hash.lower(),
+            "features": {
+                "ns": commit.ns, "nd": commit.nd, "nf": commit.nf,
+                "entropy": commit.entropy, "la": commit.la, "ld": commit.ld,
+                "lt": commit.lt, "fix": commit.fix, "ndev": commit.ndev,
+                "age": commit.age, "nuc": commit.nuc, "exp": commit.exp,
+                "rexp": commit.rexp, "sexp": commit.sexp
+            }
+        })
 
+    batch_size = 1000  # adapter 限制单次 1~1000 条
+    scored = {}
+    failures = []
+    for start in range(0, len(records), batch_size):
+        chunk = records[start:start + batch_size]
         request_body = {
-            "feature_schema_version": "jit14-v5-preliminary",
+            "feature_schema_version": predictor.schema["version"],
             "model_id": model_id,
-            "records": [{
-                "project_id": "course-project",
-                "commit_sha": commit.hash.lower(),
-                "features": real_features
-            }]
+            "records": chunk
         }
-
         try:
-            result = predictor.predict_batch(request_body)
-            record_result = result["results"][0]
-
-            if record_result["status"] != "success":
-                # 失败必须显式记录并返回原因，不能静默跳过
-                err = record_result.get("error", {})
+            response = predictor.predict_batch(request_body)
+        except ModelError as e:
+            # 整批被拒（如特征契约不符）：逐条记录明确原因，不静默跳过
+            print(f"批量推理第 {start // batch_size + 1} 批失败: {e}")
+            for commit in commits[start:start + len(chunk)]:
                 failures.append({
                     "commit_id": commit.id,
+                    "error_code": e.code,
+                    "error_message": e.message
+                })
+            continue
+        except Exception as e:
+            print(f"批量推理第 {start // batch_size + 1} 批失败: {e}")
+            for commit in commits[start:start + len(chunk)]:
+                failures.append({
+                    "commit_id": commit.id,
+                    "error_code": "INFERENCE_FAILED",
+                    "error_message": str(e)
+                })
+            continue
+        for offset, record_result in enumerate(response["results"]):
+            if record_result["status"] == "success":
+                scored[commits[start + offset].id] = record_result["risk_score"]
+            else:
+                # 单条失败也显式记录原因（error.code / error.message），不再只累加计数
+                err = record_result.get("error", {})
+                failures.append({
+                    "commit_id": commits[start + offset].id,
                     "error_code": err.get("code"),
                     "error_message": err.get("message")
                 })
-                continue
 
-            risk_score = record_result["risk_score"]
-            if risk_score >= 0.7: level = "高"
-            elif risk_score >= 0.4: level = "中"
-            else: level = "低"
+    now = datetime.now()
+    new_predictions = []
+    for commit_id, risk_score in scored.items():
+        if risk_score >= 0.7:
+            level = "高"
+        elif risk_score >= 0.4:
+            level = "中"
+        else:
+            level = "低"
+        new_predictions.append(models.Prediction(
+            commit_id=commit_id, risk_score=risk_score, level=level,
+            model_id=model_id, explanation_available=0, predicted_at=now
+        ))
 
-            # 只替换“该提交 + 该模型”的结果，避免误删其他模型的预测
-            db.query(models.Prediction).filter(
-                models.Prediction.commit_id == commit.id,
-                models.Prediction.model_id == model_id
-            ).delete()
-            new_pred = models.Prediction(
-                commit_id=commit.id, risk_score=risk_score, level=level,
-                model_id=model_id, explanation_available=0, predicted_at=datetime.now()
-            )
-            db.add(new_pred)
-            db.commit()
+    # 用子查询批量删除旧预测，避免 SQLite 参数数量上限；整批只提交一次事务。
+    db.query(models.Prediction).filter(
+        models.Prediction.commit_id.in_(
+            db.query(models.Commit.id).filter(models.Commit.repository_id == repo_id)
+        )
+    ).delete(synchronize_session=False)
+    db.add_all(new_predictions)
+    db.commit()
 
-            results.append({
-                "commit_id": commit.id,
-                "risk_score": risk_score,
-                "level": level,
-                "model_id": model_id
-            })
-        except ModelError as e:
-            failures.append({"commit_id": commit.id, "error_code": e.code, "error_message": e.message})
-        except Exception as e:
-            failures.append({"commit_id": commit.id, "error_code": "INFERENCE_FAILED", "error_message": str(e)})
+    results = [
+        {"commit_id": cid, "risk_score": score,
+         "level": "高" if score >= 0.7 else ("中" if score >= 0.4 else "低"),
+         "model_id": model_id}
+        for cid, score in scored.items()
+    ]
+    results.sort(key=lambda r: r["risk_score"], reverse=True)
 
+    message = f"成功批量预测 {len(results)} 条记录 (使用模型: {model_id})"
+    if failures:
+        message += f"，{len(failures)} 条因特征不合规被模型拒绝"
     body = {
-        "message": f"成功批量预测 {len(results)} 条记录 (使用模型: {model_id})",
+        "message": message,
         "model_id": model_id,
         "total": len(commits),
         "successful": len(results),
         "failed": len(failures),
-        "data": results[:10]
+        "data": results
     }
     if failures:
         body["failures"] = failures[:50]
@@ -700,111 +751,55 @@ class ModelTrainRequest(BaseModel):
     val_ratio: float = 0.15
     test_ratio: float = 0.15
 
-# 用于模拟后台耗时的函数
-def mock_generate_dataset_task(task_id: str, repo_id: int):
-    import time
-    task_status_db[task_id] = {"status": "processing", "message": "正在执行数据清洗与特征提取..."}
-    time.sleep(3)  # 模拟耗时3秒
-    # 模拟生成成功
-    task_status_db[task_id] = {
-        "status": "success", 
-        "message": "数据集生成成功", 
-        "dataset_id": f"ds_v1_repo{repo_id}" # 返回一个模拟的数据集版本号
-    }
+# 数据集生成与「数据集训练」入口尚未接入真实实现，直接返回 501，
+# 避免任何调用方拿到模拟/占位数据并误当成后端检测结果。
+# 真实训练链路为 /models/train-upload（调用真实训练引擎并产出真实指标）。
 
-def mock_train_model_task(task_id: str, dataset_id: str, ratios: dict):
-    import time
-    task_status_db[task_id] = {"status": "processing", "message": f"正在使用数据集 {dataset_id} 训练模型..."}
-    time.sleep(5)  # 模拟训练耗时5秒
-    # 模拟训练成功，返回模型版本号和评估指标
-    task_status_db[task_id] = {
-        "status": "success", 
-        "message": "模型训练完成",
-        "model_id": "lr_model_v2",
-        "metrics": {
-            "accuracy": 0.88,
-            "f1_score": 0.82,
-            "auc": 0.91
-        }
-    }
-
-# 接口：生成数据集
+# 接口：生成数据集（未实现，不返回模拟数据）
 @app.post("/datasets/generate")
 def generate_dataset(request: DatasetGenerateRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    # 先检查仓库是否存在
-    repo = db.query(models.Repository).filter(models.Repository.id == request.repo_id).first()
-    if not repo:
-        raise HTTPException(status_code=404, detail="仓库不存在，无法生成数据集")
-        
-    task_id = str(uuid.uuid4())
-    task_status_db[task_id] = {"status": "pending", "message": "数据集生成任务已排队"}
-    
-    # 放入后台执行
-    background_tasks.add_task(mock_generate_dataset_task, task_id, request.repo_id)
-    
-    return {
-        "task_id": task_id,
-        "message": "数据集生成任务已提交后台，请通过 /tasks/{task_id} 查询进度"
-    }
+    raise HTTPException(
+        status_code=501,
+        detail="数据集生成（SZZ 标注与 14 维特征提取）尚未实现，不提供模拟数据；真实训练请使用 /models/train-upload"
+    )
 
-# 接口：触发模型训练
+# 接口：触发模型训练（未实现，不返回模拟指标）
 @app.post("/models/train")
 def train_model(request: ModelTrainRequest, background_tasks: BackgroundTasks):
-    # 校验划分比例之和是否为 1
-    total_ratio = request.train_ratio + request.val_ratio + request.test_ratio
-    if abs(total_ratio - 1.0) > 0.001:
-        raise HTTPException(status_code=400, detail="训练集、验证集、测试集的划分比例之和必须等于 1.0")
-
-    task_id = str(uuid.uuid4())
-    task_status_db[task_id] = {"status": "pending", "message": "模型训练任务已排队"}
-    
-    # 放入后台执行
-    ratios = {"train": request.train_ratio, "val": request.val_ratio, "test": request.test_ratio}
-    background_tasks.add_task(mock_train_model_task, task_id, request.dataset_id, ratios)
-    
-    return {
-        "task_id": task_id,
-        "message": "模型训练任务已提交后台，请通过 /tasks/{task_id} 查询进度"
-    }
+    raise HTTPException(
+        status_code=501,
+        detail="数据集训练入口尚未接入真实训练引擎，不返回模拟指标；请使用 /models/train-upload"
+    )
 
 # ========== 用户自定义训练链路 ==========
 UPLOAD_DIR = "./user_uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
-ALLOWED_TRAIN_MODELS = {
-    "logistic_regression",
-    "random_forest",
-    "rbf_svm",
-    "svm",  # 兼容前端传 svm
-}
-
 @app.post("/models/train-upload")
 async def train_with_uploaded_file(
     background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
-    model_type: str = "logistic_regression"
-
+    model_ids: str = Form("logistic_regression")
 ):
     # 1. 检查文件格式
     if not file.filename.endswith('.csv'):
         raise HTTPException(status_code=400, detail="只支持 CSV 格式的文件")
 
-    if model_type not in ALLOWED_TRAIN_MODELS:
+    # 2. 解析并校验所选模型，只允许训练引擎注册表中的 8 个算法
+    selected = list(dict.fromkeys(m.strip() for m in model_ids.split(',') if m.strip()))
+    invalid = [m for m in selected if m not in REGISTRY]
+    if not selected or invalid:
         raise HTTPException(
             status_code=400,
-            detail=f"不支持的训练算法: {model_type}，可选: {sorted(ALLOWED_TRAIN_MODELS)}"
+            detail=f"不支持的模型: {', '.join(invalid) if invalid else '未选择模型'}；可选: {', '.join(REGISTRY)}"
         )
 
-    # 兼容前端传 svm
-    if model_type == "svm":
-        model_type = "rbf_svm"
-
+    import uuid
     task_id = str(uuid.uuid4())
 
     # 2. 保存文件到安全目录
     safe_filename = f"{task_id}_{file.filename}"
     file_location = os.path.join(UPLOAD_DIR, file.filename)
-
     with open(file_location, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
         
@@ -812,73 +807,52 @@ async def train_with_uploaded_file(
     output_dir = os.path.join(UPLOAD_DIR, f"run_{task_id}")
     
     # 4. 👇 丢入后台异步执行真实的训练函数
-    task_status_db[task_id] = {
-        "status": "pending", 
-        "message": f"文件已接收，正在排队训练({model_type})"
-    }
-
-    background_tasks.add_task(
-        run_user_training, 
-        file_location, 
-        output_dir, 
-        task_id,
-        model_type
-    )
+    task_status_db[task_id] = {"status": "pending", "message": "文件已接收，正在排队"}
+    background_tasks.add_task(run_user_training, file_location, output_dir, task_id, selected)
     
     return {
         "task_id": task_id,
-        "algorithm": model_type,
-        "message": "文件已成功上传，正在后台训练，请通过 /tasks/{task_id} 查询进度"
+        "models": selected,
+        "message": "文件已成功上传，正在后台进行数据校验和模型训练，请通过 /tasks/{task_id} 查询进度"
     }
 
-def run_user_training(csv_path: str, output_dir: str, task_id: str, model_type: str):
-    task_status_db[task_id] = {
-        "status": "processing", 
-        "message": f"正在校验数据并训练模型（{model_type}）..."
-    }
+def run_user_training(csv_path: str, output_dir: str, task_id: str, model_ids: list = None):
+    model_ids = model_ids or ["logistic_regression"]
+    task_status_db[task_id] = {"status": "processing", "message": "正在校验数据并训练模型..."}
     try:
-        # 真实调用组长的训练引擎
+        # 真实调用组长的训练引擎，训练用户勾选的全部模型
         train_dataset(
-            csv_path,
-            output_dir,
-            dataset_version="user-custom-v1", 
-            feature_schema_version="team-kamei14-v1",
-            models=(model_type,),
-            mode="per_project",
-            transform="raw"
+            csv_path, output_dir,
+            dataset_version="user-custom-v1", feature_schema_version="team-kamei14-v1",
+            models=tuple(model_ids), mode="per_project"
         )
         
         # 👇 训练完成后，去读取真实的评估指标和模型信息
         metrics = {}
+        model_id = model_ids[0]
+        
         metrics_path = os.path.join(output_dir, "metrics.json")
         if os.path.exists(metrics_path):
             with open(metrics_path, "r", encoding="utf-8") as f:
                 metrics = json.load(f)
                 
-        run_id = os.path.basename(output_dir).replace("run_", "")
+        # 从真实训练产物 manifest.json 读取默认模型，与产物保持一致
+        manifest_path = os.path.join(output_dir, "manifest.json")
+        if os.path.exists(manifest_path):
+            with open(manifest_path, "r", encoding="utf-8") as f:
+                model_id = json.load(f).get("default_model") or model_id
 
         # 把真实数据回填给前端
         task_status_db[task_id] = {
             "status": "success", 
-            "message": "模型训练完成",
-            "algorithm": model_type,
-            "model_id": model_type,
-            "run_id": run_id,
-            "metrics": metrics,
+            "message": f"模型训练完成（{len(model_ids)} 个模型）",
+            "model_id": model_id,
+            "models": model_ids,
+            "metrics": metrics,  # 👈 前端可以直接拿这个画图表
             "output_dir": output_dir
         }
-
-    except TrainingError as e:
-        task_status_db[task_id] = {
-            "status": "failed",
-            "message": f"数据校验失败: {str(e)}"
-        }
-
     except Exception as e:
-        task_status_db[task_id] = {
-            "status": "failed",
-            "message": f"训练异常: {str(e)}"
-        }
+        task_status_db[task_id] = {"status": "failed", "message": f"训练异常: {str(e)}"}
 
 @app.get("/models/")
 def list_trained_models():

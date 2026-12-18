@@ -1,9 +1,2 @@
-import request from './request'
-
-export function generateDataset(data) {
-  return request.post('/datasets/generate', data)
-}
-
-export function getDatasetTaskStatus(taskId) {
-  return request.get(`/tasks/${taskId}`)
-}
+// 后端 /datasets/generate 尚未接入 SZZ 标注与 14 维特征提取（返回 501），
+// 因此前端不提供任何"生成数据集"调用，避免产生模拟/占位数据集记录。
