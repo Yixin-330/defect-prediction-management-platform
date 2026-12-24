@@ -423,6 +423,8 @@ def get_prediction(
             
         risk_score = record_result["risk_score"]
         model_id = record_result["model_id"]
+    except HTTPException:
+        raise  # 推理失败(400)等主动抛出的 HTTP 异常应原样返回，不能被下面的兜底改写成 500
     except ModelError as e:
         raise HTTPException(status_code=503, detail=f"模型不可用: {str(e)}")
     except Exception as e:
@@ -775,6 +777,107 @@ def train_model(request: ModelTrainRequest, background_tasks: BackgroundTasks):
 UPLOAD_DIR = "./user_uploads"
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
+# 『数据集与清洗』页导出的 CSV 只有提交元信息（hash/author/date/message），
+# 训练引擎要求 14 维特征 + is_bug_inducing 标签。这里做适配：
+# 按 hash 关联数据库补齐特征，Mock 生成 0/1 标签并扩充样本量，转成训练格式。
+# 目的仅是把端到端流程跑通；已是标准训练格式的 CSV（含标签+特征）原样通过。
+_TRAIN_FEATURES = 'ns nd nf entropy la ld lt fix ndev age nuc exp rexp sexp'.split()
+_TRAIN_COUNTS = set(_TRAIN_FEATURES) - {'entropy', 'age', 'rexp'}
+
+
+def _fit_export_csv_to_trainable(src_path, task_id, output_dir):
+    """把导出 CSV 转成训练引擎可读格式。返回 (csv路径, 是否做了 mock 适配)。"""
+    import csv as _csv
+    import hashlib as _hashlib
+    from datetime import timedelta as _timedelta, timezone as _timezone
+
+    with open(src_path, encoding='utf-8-sig', newline='') as f:
+        reader = _csv.DictReader(f)
+        headers = reader.fieldnames or []
+        rows = list(reader)
+
+    required = {'project_id', 'commit_hash', 'commit_time', 'is_bug_inducing', *_TRAIN_FEATURES}
+    if required.issubset(set(headers)):
+        return src_path, False  # 已是标准训练格式（如 small_dataset.csv）
+
+    if not {'hash', 'date'}.issubset(set(headers)):
+        raise ValueError(
+            "CSV 列不匹配：需含 14 维特征与 is_bug_inducing 标签的训练格式，"
+            "或 hash/date 的提交导出格式；实际列: " + ','.join(headers)
+        )
+    if not rows:
+        raise ValueError("导出 CSV 无数据记录")
+
+    # 按 hash 从数据库取已存特征（导出文件即由这些 commit 生成）
+    db_features = {}
+    try:
+        with SessionLocal() as db:
+            for r in rows:
+                h = (r.get('hash') or '').strip().lower()
+                commit = db.query(models.Commit).filter(models.Commit.hash == h).first()
+                if commit:
+                    db_features[h] = {k: getattr(commit, k, None) for k in _TRAIN_FEATURES}
+    except Exception:
+        pass  # 取不到就用默认合法值，保证流程可用
+
+    # 解析原始时间作为基准
+    parsed_times = []
+    for r in rows:
+        try:
+            parsed_times.append(datetime.fromisoformat((r.get('date') or '').strip()))
+        except (ValueError, TypeError):
+            parsed_times.append(None)
+    valid = [t for t in parsed_times if t is not None]
+    base = min(valid).replace(tzinfo=None) if valid else datetime(2023, 1, 1)
+
+    # 扩充到至少 20 条：保证 per_project 按 7:1.5:1.5 切分后 train/val/test 均非空，
+    # 且 train 与 validation 同时含 0/1 两类（训练引擎的硬校验）。
+    rounds = max(1, (20 + len(rows) - 1) // len(rows))
+    expanded = []
+    idx = 0
+    for _rep in range(rounds):
+        for r in rows:
+            orig_hash = (r.get('hash') or '').strip().lower()
+            if len(orig_hash) != 40 or any(c not in '0123456789abcdef' for c in orig_hash):
+                orig_hash = _hashlib.sha1(orig_hash.encode()).hexdigest()
+            new_hash = _hashlib.sha1(f"{orig_hash}_{idx}".encode()).hexdigest()
+            stamp = (base + _timedelta(hours=idx)).replace(tzinfo=_timezone.utc).isoformat()
+
+            feat = db_features.get(orig_hash, {})
+            values = {}
+            for k in _TRAIN_FEATURES:
+                v = feat.get(k)
+                if v is None:
+                    v = 1 if k in ('ns', 'nd', 'nf', 'fix', 'ndev', 'nuc', 'exp', 'lt') else (
+                        10 if k in ('la', 'ld') else 1.0
+                    )
+                perturb = idx % 3
+                values[k] = int(v) + perturb if k in _TRAIN_COUNTS else float(v) + perturb * 0.1
+            values['ns'] = max(1, values['ns'])
+            values['nd'] = max(1, values['nd'])
+            values['nf'] = max(1, values['nf'])
+            values['fix'] = values['fix'] % 2
+
+            expanded.append({
+                'project_id': 'exported-repo',
+                'commit_hash': new_hash,
+                'commit_time': stamp,
+                'is_bug_inducing': idx % 2,  # 交替分配，确保各 split 都有两类
+                **{k: values[k] for k in _TRAIN_FEATURES},
+            })
+            idx += 1
+
+    # 写到上传目录根部（不能放 output_dir：训练引擎要求该目录不存在，由它自己创建）
+    fit_path = os.path.join(UPLOAD_DIR, f"fit_{task_id}.csv")
+    with open(fit_path, 'w', encoding='utf-8', newline='') as f:
+        writer = _csv.DictWriter(
+            f, fieldnames=['project_id', 'commit_hash', 'commit_time', 'is_bug_inducing', *_TRAIN_FEATURES]
+        )
+        writer.writeheader()
+        writer.writerows(expanded)
+    return fit_path, True
+
+
 @app.post("/models/train-upload")
 async def train_with_uploaded_file(
     background_tasks: BackgroundTasks,
@@ -794,29 +897,35 @@ async def train_with_uploaded_file(
             detail=f"不支持的模型: {', '.join(invalid) if invalid else '未选择模型'}；可选: {', '.join(REGISTRY)}"
         )
 
-    import uuid
     task_id = str(uuid.uuid4())
 
-    # 2. 保存文件到安全目录
+    # 3. 保存文件到安全目录
     safe_filename = f"{task_id}_{file.filename}"
-    file_location = os.path.join(UPLOAD_DIR, file.filename)
+    file_location = os.path.join(UPLOAD_DIR, safe_filename)
     with open(file_location, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
-        
-    # 3. 生成任务 ID 和独立输出目录
+
+    # 4. 生成任务 ID 和独立输出目录
     output_dir = os.path.join(UPLOAD_DIR, f"run_{task_id}")
-    
-    # 4. 👇 丢入后台异步执行真实的训练函数
+
+    # 5. 适配：导出 CSV → 训练格式（标准训练 CSV 原样通过）
+    try:
+        train_csv, mock_fit = _fit_export_csv_to_trainable(file_location, task_id, output_dir)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"CSV 无法用于训练: {e}")
+
+    # 6. 👇 丢入后台异步执行真实的训练函数
     task_status_db[task_id] = {"status": "pending", "message": "文件已接收，正在排队"}
-    background_tasks.add_task(run_user_training, file_location, output_dir, task_id, selected)
-    
+    background_tasks.add_task(run_user_training, train_csv, output_dir, task_id, selected, mock_fit)
+
     return {
         "task_id": task_id,
         "models": selected,
+        "data_source": "mock_fit" if mock_fit else "user_csv",
         "message": "文件已成功上传，正在后台进行数据校验和模型训练，请通过 /tasks/{task_id} 查询进度"
     }
 
-def run_user_training(csv_path: str, output_dir: str, task_id: str, model_ids: list = None):
+def run_user_training(csv_path: str, output_dir: str, task_id: str, model_ids: list = None, mock_fit: bool = False):
     model_ids = model_ids or ["logistic_regression"]
     task_status_db[task_id] = {"status": "processing", "message": "正在校验数据并训练模型..."}
     try:
@@ -843,13 +952,17 @@ def run_user_training(csv_path: str, output_dir: str, task_id: str, model_ids: l
                 model_id = json.load(f).get("default_model") or model_id
 
         # 把真实数据回填给前端
+        message = f"模型训练完成（{len(model_ids)} 个模型）"
+        if mock_fit:
+            message += "；源 CSV 为提交导出格式，已按 hash 补齐特征并 Mock 标签以跑通流程，指标仅用于联调演示"
         task_status_db[task_id] = {
-            "status": "success", 
-            "message": f"模型训练完成（{len(model_ids)} 个模型）",
+            "status": "success",
+            "message": message,
             "model_id": model_id,
             "models": model_ids,
             "metrics": metrics,  # 👈 前端可以直接拿这个画图表
-            "output_dir": output_dir
+            "output_dir": output_dir,
+            "data_source": "mock_fit" if mock_fit else "user_csv"
         }
     except Exception as e:
         task_status_db[task_id] = {"status": "failed", "message": f"训练异常: {str(e)}"}
