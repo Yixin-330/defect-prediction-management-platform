@@ -242,7 +242,7 @@ def test_repo_local_path_is_absolute(client, monkeypatch, tmp_path):
 
     # Assert
     assert os.path.isabs(path)
-    assert path == os.path.join(os.path.dirname(os.path.abspath(git_parser.__file__)), "cloned_repos", "demo")
+    assert path == os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(git_parser.__file__))), "cloned_repos", "demo")
 
 
 # 多文件提交返回全部文件的 diff 内容

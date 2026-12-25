@@ -5,8 +5,13 @@ from git import Repo, GitCommandError
 
 logger = logging.getLogger(__name__)
 
-# 本地克隆目录固定在后端目录下，不依赖进程启动时的工作目录
-CLONED_REPOS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloned_repos")
+# 本地克隆目录放在项目根目录（与后端代码目录 backen/ 分离），不依赖进程启动时的工作目录。
+# 不能放在 backen/ 下：uvicorn --reload 会监视 backen/ 下所有 *.py，克隆任何含 .py 的仓库
+# 都会触发重载，导致内存里的任务状态（task_status_db）被清空、正在跑的克隆/训练任务被中断。
+_BACKEND_DIR = os.path.dirname(os.path.abspath(__file__))
+CLONED_REPOS_DIR = os.path.join(os.path.dirname(_BACKEND_DIR), "cloned_repos")
+# 旧版本把仓库克隆在 backen/cloned_repos，保留该路径用于兼容读取历史克隆
+LEGACY_CLONED_REPOS_DIR = os.path.join(_BACKEND_DIR, "cloned_repos")
 
 
 def _repo_name(repo_url: str) -> str:
@@ -26,6 +31,17 @@ def _resolve_local_repo(repo_url: str, commit_hash: str):
     root = Path(CLONED_REPOS_DIR)
     if root.is_dir():
         for path in sorted(root.iterdir()):
+            if not path.is_dir():
+                continue
+            try:
+                Repo(str(path)).commit(commit_hash)
+                return str(path)
+            except Exception:
+                continue
+    # 兼容旧版本克隆在 backen/cloned_repos 下的仓库
+    legacy = Path(LEGACY_CLONED_REPOS_DIR)
+    if legacy.is_dir():
+        for path in sorted(legacy.iterdir()):
             if not path.is_dir():
                 continue
             try:

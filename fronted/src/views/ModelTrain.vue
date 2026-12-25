@@ -3,7 +3,7 @@
     <div class="page-header">
       <div>
         <h1 class="page-title">训练与模型库</h1>
-        <p class="page-subtitle">上传 CSV 使用后端真实训练引擎 → 查看任务状态与验证指标 → 浏览后端模型目录。</p>
+        <p class="page-subtitle">上传 CSV 或用仓库数据集（SZZ 真实标签）训练 → 查看任务状态与验证指标 → 浏览后端模型目录。</p>
       </div>
     </div>
 
@@ -33,37 +33,53 @@
         <span class="text-sm text-secondary ml-8">{{ uploadTaskState.message || uploadTaskState.status }}</span>
       </div>
 
-      <div v-if="uploadResult" class="metrics-card mt-16">
-        <div class="section-subtitle mb-8">验证集指标 · 本次训练 {{ (uploadResult.models && uploadResult.models.length) || 1 }} 个模型</div>
-        <div v-for="item in uploadMetricsList" :key="item.name" class="metric-block">
-          <div class="text-sm text-secondary mb-8">{{ modelLabel(item.name) }}</div>
-          <div class="metrics-grid">
-            <StatCard label="AP" :value="fmtMetric(item.set.ap)" />
-            <StatCard label="ROC AUC" :value="fmtMetric(item.set.roc_auc)" />
-            <StatCard label="F1" :value="fmtMetric(item.set.f1)" />
-            <StatCard label="Precision" :value="fmtMetric(item.set.precision)" />
-            <StatCard label="Recall" :value="fmtMetric(item.set.recall)" />
-          </div>
-        </div>
-        <div v-if="uploadBudget" class="config-row mt-16">
-          <div class="config-item">
-            <span class="config-label">审查预算</span>
-            <span class="config-value">{{ uploadBudget.budget ?? '-' }}</span>
-          </div>
-          <div class="config-item">
-            <span class="config-label">预算内召回</span>
-            <span class="config-value">{{ fmtMetric(uploadBudget.results?.skip_over_budget?.recall) }}</span>
-          </div>
-          <div class="config-item">
-            <span class="config-label">严格前缀召回</span>
-            <span class="config-value">{{ fmtMetric(uploadBudget.results?.strict_prefix?.recall) }}</span>
-          </div>
-        </div>
-        <InfoAlert type="info" class="mt-16">
-          以上为本次训练返回的验证集指标；后端未返回测试集评估结果，请勿当作测试成绩。缺失指标显示「-」。
-        </InfoAlert>
-        <div v-if="uploadResult.outputDir" class="form-hint mt-8">产物目录：{{ uploadResult.outputDir }}</div>
+      <TrainingMetricsCard v-if="uploadResult" :result="uploadResult" class="mt-16" />
+    </div>
+
+    <div class="card p-20 mt-16">
+      <div class="table-header">
+        <span class="section-title">仓库数据集训练（SZZ 真实标签）</span>
+        <button class="btn btn-secondary" :disabled="datasetsLoading" @click="loadDatasets()">{{ datasetsLoading ? '加载中...' : '↻ 刷新数据集' }}</button>
       </div>
+      <p class="form-hint mb-16">先到「数据集与清洗」页对仓库执行 SZZ 标注生成数据集，再在此选择数据集直接训练。标签来自启发式 SZZ（非人工标注），指标以本次训练返回为准。</p>
+      <InfoAlert v-if="datasetsError" type="error" class="mb-16">
+        {{ datasetsError }}
+        <button class="btn btn-secondary ml-8" :disabled="datasetsLoading" @click="loadDatasets()">重试</button>
+      </InfoAlert>
+      <div v-if="datasetsLoading && !datasets.length" class="text-sm text-secondary mb-8">正在加载已生成的仓库数据集...</div>
+      <EmptyState v-if="!datasets.length && !datasetsLoading && !datasetsError" text="暂无仓库数据集，请先到「数据集与清洗」页生成" icon="📦" />
+      <template v-if="datasets.length">
+        <div class="form-item mb-16">
+          <label>选择数据集（来自 GET /datasets，最近生成在前）</label>
+          <select v-model="selectedDatasetId" :disabled="trainingFromDataset">
+            <option v-for="d in datasets" :key="d.dataset_id" :value="d.dataset_id">{{ datasetOptionLabel(d) }}</option>
+          </select>
+        </div>
+        <div class="section-subtitle mb-8">训练算法（单选，训练产物统一以 run_&lt;任务ID&gt;:&lt;算法&gt; 注册为可预测模型）</div>
+        <div class="model-options mb-16">
+          <label v-for="m in PREDICT_MODELS" :key="m.value" class="model-option" :class="{ checked: datasetModelType === m.value }">
+            <input type="radio" :value="m.value" v-model="datasetModelType" />
+            <span>{{ m.label }}</span>
+          </label>
+        </div>
+        <InfoAlert v-if="selectedDataset && !isDatasetSelectable(selectedDataset)" type="warning">
+          该数据集当前不可训练：{{ selectedDataset.trainable === false ? trainBlockerText(selectedDataset.train_blocker) : '数据集 CSV 文件已丢失，请到「数据集与清洗」页重新生成' }}
+        </InfoAlert>
+        <div v-else-if="selectedDataset" class="form-actions">
+          <button class="btn btn-primary" :disabled="isDatasetTaskRunning" @click="handleDatasetTrain">
+            {{ trainingFromDataset ? '提交中...' : (isDatasetTaskRunning ? '训练中...' : '用该数据集开始训练') }}
+          </button>
+        </div>
+        <div v-if="isDatasetTaskRunning" class="progress-track mt-8"><div class="progress-bar"></div></div>
+        <div v-if="datasetTaskState" class="task-status mt-16">
+          <StatusTag :status="datasetTaskStatusKind" />
+          <span class="text-sm text-secondary ml-8">{{ datasetTaskState.message || datasetTaskState.status }}</span>
+        </div>
+        <TrainingMetricsCard v-if="datasetTrainResult" :result="datasetTrainResult" class="mt-16" />
+        <div v-if="datasetTrainResult && datasetTrainResult.modelKey" class="form-hint mt-8">
+          训练产物已注册为可预测模型：<span class="mono">{{ datasetTrainResult.modelKey }}</span>。可在「批量预测」页的「我的训练模型」分组中选用。
+        </div>
+      </template>
     </div>
 
     <div class="card p-20 mt-16">
@@ -80,18 +96,20 @@
       <EmptyState v-if="!catalogModels.length" text="暂无模型记录，训练完成后将在此展示" icon="🤖" />
       <table v-else class="data-table">
         <thead>
-          <tr><th>来源</th><th>模型ID</th><th>算法</th><th>数据集</th><th>验证 AP</th><th>验证 F1</th><th>操作</th></tr>
+          <tr><th>来源</th><th>模型ID</th><th>算法</th><th>预测模型ID</th><th>数据集</th><th>验证 AP</th><th>验证 F1</th><th>操作</th></tr>
         </thead>
         <tbody>
           <tr v-for="m in catalogModels" :key="m.key">
             <td><span class="source-tag server">服务端</span></td>
             <td class="mono">{{ m.modelId || m.id || '-' }}</td>
             <td>{{ m.algorithm || '-' }}</td>
+            <td class="mono">{{ m.predictKey || '-' }}</td>
             <td class="mono">{{ (m.datasetId || '-').slice(0, 12) }}</td>
             <td>{{ fmtMetric(m.metrics && m.metrics.ap) }}</td>
             <td>{{ fmtMetric(m.metrics && m.metrics.f1) }}</td>
             <td class="action-cell">
               <button class="btn btn-link btn-view" @click="openView(m)">查看</button>
+              <router-link v-if="m.predictKey" class="btn btn-link btn-view" :to="{ path: '/batch-predict', query: { model_id: m.predictKey } }">去批量预测</router-link>
               <span class="text-sm text-secondary">服务端记录不可删</span>
             </td>
           </tr>
@@ -108,6 +126,7 @@
         <div class="modal-body" v-if="viewModel">
           <div class="meta-grid">
             <StatCard label="模型ID" :value="viewModel.modelId || viewModel.id || '-'" />
+            <StatCard label="预测模型ID" :value="viewModel.predictKey || '-'" />
             <StatCard label="来源" value="服务端目录" />
             <StatCard label="算法" :value="viewModel.algorithm || '-'" />
             <StatCard label="数据集" :value="(viewModel.datasetId || '-').slice(0, 12)" />
@@ -158,14 +177,20 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import EmptyState from '@/components/common/EmptyState.vue'
 import InfoAlert from '@/components/common/InfoAlert.vue'
 import StatCard from '@/components/common/StatCard.vue'
 import StatusTag from '@/components/common/StatusTag.vue'
-import { trainModelUpload, fetchModelCatalog } from '@/api/model'
+import TrainingMetricsCard from '@/components/TrainingMetricsCard.vue'
+import { trainModelUpload, trainModelFromDataset, fetchModelCatalog } from '@/api/model'
+import { listDatasets } from '@/api/dataset'
 import { useTaskPolling } from '@/composables/useTaskPolling'
 import { PREDICT_MODELS, DEFAULT_MODEL_ID } from '@/utils/models'
+import { trainBlockerText } from '@/utils/training'
 
+const route = useRoute()
+const predictableIds = ref([])
 const catalogModels = ref([])
 const catalogLoading = ref(false)
 const catalogError = ref('')
@@ -194,23 +219,95 @@ const uploadTaskStatusKind = computed(() => {
   return 'waiting'
 })
 
-const uploadMetric = computed(() => resolveMetricSet(uploadResult.value?.metrics, uploadResult.value?.modelId))
-const uploadBudget = computed(() => uploadMetric.value?.budget || null)
+function taskStatusKind(status) {
+  if (status === 'success') return 'done'
+  if (status === 'failed' || status === 'error') return 'failed'
+  if (status === 'processing' || status === 'pending') return 'reviewing'
+  return 'waiting'
+}
 
-const uploadMetricsList = computed(() => {
-  const m = uploadResult.value?.metrics
-  if (!m || typeof m !== 'object') return []
-  if (['ap', 'roc_auc', 'f1'].some(k => k in m)) {
-    return [{ name: uploadResult.value?.modelId || '-', set: m }]
-  }
-  return Object.entries(m)
-    .filter(([, set]) => set && typeof set === 'object')
-    .map(([name, set]) => ({ name, set }))
+// ===== 仓库数据集训练（POST /models/train，数据集来自 POST /datasets/generate）=====
+const datasets = ref([])
+const datasetsLoading = ref(false)
+const datasetsError = ref('')
+const selectedDatasetId = ref('')
+const datasetModelType = ref(DEFAULT_MODEL_ID)
+const trainingFromDataset = ref(false)
+const datasetTrainResult = ref(null)
+const { taskState: datasetTaskState, poll: datasetPoll } = useTaskPolling()
+
+const selectedDataset = computed(() => datasets.value.find(d => d.dataset_id === selectedDatasetId.value) || null)
+
+function isDatasetSelectable(d) {
+  return !!(d && d.trainable !== false && d.csv_exists !== false)
+}
+
+const isDatasetTaskRunning = computed(() => {
+  const s = (datasetTaskState.value && datasetTaskState.value.status) || ''
+  return trainingFromDataset.value || s === 'pending' || s === 'processing'
 })
 
-function modelLabel(value) {
-  const hit = PREDICT_MODELS.find(m => m.value === value)
-  return hit ? hit.label : (value || '-')
+const datasetTaskStatusKind = computed(() => taskStatusKind((datasetTaskState.value && datasetTaskState.value.status) || ''))
+
+function datasetOptionLabel(d) {
+  const state = isDatasetSelectable(d) ? '可训练' : '不可训练'
+  return `${d.dataset_id} · ${d.dataset_name || '未命名'} · ${d.repo_name || '仓库#' + d.repo_id} · ${d.rows ?? '-'} 条 / 正样本 ${d.positives ?? '-'} · ${state}`
+}
+
+async function loadDatasets(preferId) {
+  datasetsLoading.value = true
+  datasetsError.value = ''
+  try {
+    const res = await listDatasets()
+    const list = Array.isArray(res && res.datasets) ? res.datasets : []
+    datasets.value = list
+    const wanted = preferId || selectedDatasetId.value || route.query.dataset_id
+    if (wanted && list.some(d => d.dataset_id === wanted)) {
+      selectedDatasetId.value = wanted
+    } else if (!list.some(d => d.dataset_id === selectedDatasetId.value)) {
+      const firstTrainable = list.find(isDatasetSelectable)
+      selectedDatasetId.value = (firstTrainable || list[0] || {}).dataset_id || ''
+    }
+  } catch (e) {
+    datasetsError.value = (e && e.message) || '数据集列表加载失败'
+  } finally {
+    datasetsLoading.value = false
+  }
+}
+
+async function handleDatasetTrain() {
+  const ds = selectedDataset.value
+  if (!ds || !isDatasetSelectable(ds) || isDatasetTaskRunning.value) return
+  trainingFromDataset.value = true
+  datasetTrainResult.value = null
+  datasetTaskState.value = { status: 'pending', message: '正在提交训练任务...' }
+  try {
+    const res = await trainModelFromDataset(ds.dataset_id, datasetModelType.value)
+    const taskId = res && res.task_id
+    if (!taskId) throw new Error('后端未返回任务 ID，请稍后重试')
+    datasetPoll(taskId, async (finalState) => {
+      const status = (finalState && finalState.status) || 'failed'
+      if (status === 'success') {
+        const modelId = finalState.model_id || inferModelId(finalState.metrics)
+        datasetTrainResult.value = {
+          status,
+          modelId,
+          models: Array.isArray(finalState.models) ? finalState.models : [modelId],
+          metrics: finalState.metrics || {},
+          outputDir: finalState.output_dir || '',
+          modelKey: Array.isArray(finalState.model_ids) && finalState.model_ids.length ? finalState.model_ids[0] : ''
+        }
+        await Promise.all([loadCatalog(), loadDatasets(ds.dataset_id)])
+      } else {
+        datasetTrainResult.value = null
+      }
+    })
+  } catch (e) {
+    datasetTrainResult.value = null
+    datasetTaskState.value = { status: 'failed', message: (e && e.message) || '数据集训练失败' }
+  } finally {
+    trainingFromDataset.value = false
+  }
 }
 
 function fmtMetric(v) {
@@ -241,11 +338,16 @@ function resolveMetricSet(metrics, modelId) {
 
 function normalizeServerModel(m) {
   const metricSet = resolveMetricSet(m.metrics, m.model_id)
+  const algorithm = m.model_id || inferModelId(m.metrics)
+  // 可预测标识：训练产物统一注册为 run_<run_id>:<算法>，仅当后端 /models/ 的
+  // predictable_model_ids 包含它时才展示（避免给不可推理的产物伪造入口）。
+  const candidate = m.run_id && algorithm ? `run_${m.run_id}:${algorithm}` : ''
   return {
     source: 'server',
     id: m.run_id || m.model_id || inferModelId(m.metrics) || '-',
     modelId: m.model_id || inferModelId(m.metrics),
-    algorithm: m.model_id || inferModelId(m.metrics),
+    algorithm,
+    predictKey: candidate && predictableIds.value.includes(candidate) ? candidate : '',
     datasetId: m.dataset_version || (m.source_sha256 || '').slice(0, 12),
     metrics: metricSet,
     budget: metricSet?.budget || null,
@@ -262,12 +364,14 @@ async function loadCatalog() {
   try {
     const res = await fetchModelCatalog()
     const list = Array.isArray(res && res.models) ? res.models : []
+    predictableIds.value = Array.isArray(res && res.predictable_model_ids) ? res.predictable_model_ids : []
     catalogModels.value = list.map((m, i) => ({
       ...normalizeServerModel(m),
       key: `server_${m.run_id || m.model_id || i}`
     }))
   } catch (e) {
     catalogModels.value = []
+    predictableIds.value = []
     catalogError.value = (e && e.message) || '后端模型目录加载失败'
   } finally {
     catalogLoading.value = false
@@ -340,7 +444,10 @@ async function handleUpload() {
   }
 }
 
-onMounted(loadCatalog)
+onMounted(() => {
+  loadCatalog()
+  loadDatasets()
+})
 </script>
 
 <style scoped>

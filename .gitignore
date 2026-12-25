@@ -32,5 +32,13 @@ data/local/
 
 # 本地数据库备份与工具配置（不上传）
 *.db.bak-*
+*.db.bak_*
 .arts/
 .security/
+
+# 本地运行产物（训练/数据集/覆盖率缓存/演示仓库，不入库）
+backen/.coverage
+backen/user_uploads/datasets/
+backen/user_uploads/run_*/
+backen/user_uploads/*_small_dataset.csv
+demo_repos/

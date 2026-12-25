@@ -54,6 +54,7 @@ jit-backend 为 JIT 缺陷预测后端：8 个冻结模型独立预测、三算�
 | `test_budget_metrics.md` | `tests/test_budget_metrics.py` |
 | `test_adapter.md` | `tests/test_adapter.py` |
 | `test_user_training.md` | `tests/test_user_training.py` |
+| `test_szz_pipeline.md` | `tests/test_szz_pipeline.py` |
 
 ## 后续人工改写记录（2026-12-24）
 
@@ -79,13 +80,14 @@ AI 初版生成 **181** 个用例，经逐模块人工审核后：**直接采纳
 | `test_api_predictions.py` | 25 | `[AI生成-人工修改]` | **查出真实缺陷**：`get_prediction` 主动抛出的 `HTTPException(400)` 被 `except Exception` 吞成 500，已在 `main.py` 修复；保留缓存按 `model_id` 隔离、失败明细、1000 分批等全部回归断言 |
 | `test_api_reviews.py` | 26 | `[AI生成-人工修改]` | 逐条复核状态机 8 条流转与合法/非法 conclusion 断言，补齐 AAA 三段 |
 | `test_api_dashboard.py` | 5 | `[AI生成-人工修改]` | 逐项核对统计值与内存库记录一致，补齐 AAA 三段 |
-| `test_api_training.py` | 16 | `[AI生成-人工修改]` | 核对导出 CSV 适配文件经真实引擎 `validate_and_preview` 校验，保留 501/白名单/失败回填断言 |
+| `test_api_training.py` | 16 | `[AI生成-人工修改]` | 核对导出 CSV 适配文件经真实引擎 `validate_and_preview` 校验，保留白名单与失败回填断言；接口实现后移除 2 个过时的 501 断言用例（现 15 例） |
 | `test_git_parser.py` | 8 | `[AI生成]` | 核对 `_stub_os` 与 `Repo` 类替换隔离无真实 git 调用；人工仅将模板 docstring 替换为单行注释，保留 AAA 与来源标注 |
 | `test_budget_metrics.py` | 9 | `[AI生成]` | 核对 6 类非法输入与按 score 降序断言；人工仅将模板 docstring 替换为单行注释，保留 AAA 与来源标注 |
 | `test_adapter.py` | 43 | `[AI生成]` | 核对 14 维特征契约与 manifest/SHA256 校验分支；人工仅将模板 docstring 替换为单行注释，保留 AAA 与来源标注 |
 | `test_user_training.py` | 31 | `[AI生成]` | 核对 `TrainingError.code` 与端到端真实训练产物断言；人工仅将模板 docstring 替换为单行注释，保留 AAA 与来源标注 |
 | `test_main.py` | 5 | `[手写]` | 项目原有手写冒烟用例，未使用 AI 辅助；纳入内存库隔离并补齐 AAA 三段，去掉多余编号注释 |
-| **合计** | **181** | `[AI生成]` 91（50.28%）/ `[AI生成-人工修改]` 90 / `[手写]` 16 | AI 初版池审核结论；全量回归 210 例通过，行覆盖 92.67%、分支覆盖 89.17% |
+| `test_szz_pipeline.py` | 6 | `[AI生成-人工修改]` | 新增 SZZ 标注与仓库直连预测链路用例，补充真实 git 仓库与真实训练产物断言（2026-12-25，见下节） |
+| **合计** | **181** | `[AI生成]` 91（50.28%）/ `[AI生成-人工修改]` 90 / `[手写]` 16 | AI 初版池审核结论；全量回归 214 例通过，行覆盖 90.12%、分支覆盖 85.44%（含 2026-12-25 回归与 SZZ 链路补充后） |
 
 ## 后续回归补充（2026-12-25）
 
@@ -108,3 +110,15 @@ AI 初版生成 **181** 个用例，经逐模块人工审核后：**直接采纳
 | `test_api_repos.py` | 1 | `[AI生成-人工修改]` | 本地克隆缺失时 diff 为空且 `diff_available=False` |
 
 两批合计 13 例：5 例在 `[AI生成]` 文件、8 例在 `[AI生成-人工修改]` 文件。
+
+## 后续功能补充：SZZ 链路（2026-12-25）
+
+实现「SZZ 标注 → 数据集生成 → 模型训练 → 模型注册 → 仓库直连预测」后，新增 `test_szz_pipeline.py` 6 个用例（标签 `[AI生成-人工修改]`，4 例由人工补充真实 git 仓库与真实训练产物场景），记入该文件：
+
+| 文件 | 新增用例 | 标签 | 覆盖点 |
+|---|---:|---|---|
+| `test_szz_pipeline.py` | 6 | `[AI生成-人工修改]` | 修复提交回溯标正样本、重命名跟踪、`/datasets/generate` 生成与校验/回写、未克隆仓库 400、`/models/train` 训练与 `run_<task_id>:<算法>` 预测、真实 git 仓库全链路 25 提交 / 12 正样本 / 批量预测 25 成功 |
+
+同时接口实现后 `/datasets/generate`、`/models/train` 不再返回 501，移除 `test_api_training.py` 中 2 个过时的 501 断言用例。
+
+至此用例构成：AI 初版池 181（直接采纳 91、人工修改 90）+ 手写 16 + 后续补充回归 11（原 13，删除 2 个 501 过时用例）+ SZZ 链路 6 = **214 例**；后续补充的 17 例均不属于 AI 初版池，不计入采纳率计算。覆盖率命令新增 `--cov=szz_labeler`，HTML 报告与 PDF 已重新生成。

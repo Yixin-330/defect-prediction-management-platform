@@ -170,19 +170,7 @@ def test_train_upload_standard_csv_skips_mock_fit(client, monkeypatch):
     assert task["status"] == "success"
     assert task["data_source"] == "user_csv"
 
-# 未实现入口返回 501
-@pytest.mark.parametrize("path, fragment", [
-    ("/datasets/generate", "尚未实现"),
-    ("/models/train", "尚未接入真实训练引擎"),
-])
-def test_unimplemented_endpoints_return_501(client, path, fragment):
-    # Arrange
-    payload = {"repo_id": 1, "dataset_name": "demo"} if "datasets" in path else {"dataset_id": "ds_1"}
-    # Act
-    r = client.post(path, json=payload)
-    # Assert
-    assert r.status_code == 501
-    assert fragment in r.json()["detail"]
+# 未实现入口返回 501（已由 SZZ 数据集生成与数据集训练实现替代，见 tests/test_szz_pipeline.py）
 
 # 模型目录汇总真实产物
 def test_list_trained_models(client, isolated_environment):

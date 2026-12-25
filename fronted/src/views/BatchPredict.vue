@@ -23,9 +23,12 @@
           </select>
           <label class="field-label mt-16">预测模型</label>
           <select v-model="selectedModel" class="repo-select">
-            <option v-for="m in PREDICT_MODELS" :key="m.value" :value="m.value">{{ m.label }}</option>
+            <optgroup v-for="g in modelGroups" :key="g.label" :label="g.label">
+              <option v-for="m in g.options" :key="m.value" :value="m.value">{{ m.label }}</option>
+            </optgroup>
           </select>
-          <p class="form-hint mt-8">8 个模型来自冻结模型包，value 为英文 model_id；仓库接入时后端已在线提取 14 维特征，可直接批量预测。重跑按「提交 + 模型」保留历史，仅替换当前模型本次成功提交的分值，其他模型与既有预测不受影响。</p>
+          <p class="form-hint mt-8">可选冻结模型包（8 个，value 为英文 model_id）或「我的训练模型」（在「训练与模型库」页用仓库数据集训练得到，标识 run_&lt;任务ID&gt;:&lt;算法&gt;）。仓库接入时后端已在线提取 14 维特征，可直接批量预测。重跑按「提交 + 模型」保留历史，仅替换当前模型本次成功提交的分值，其他模型与既有预测不受影响。</p>
+          <p v-if="catalogError" class="form-hint mt-8">我的训练模型加载失败（{{ catalogError }}），当前仅显示冻结模型。</p>
           <div class="form-actions mt-16">
             <button class="btn btn-primary" :disabled="!selectedRepoId || predicting" @click="handleBatchPredict">
               {{ predicting ? '批量预测中...' : '执行批量预测' }}
@@ -105,21 +108,26 @@
 
 <script setup>
 import { ref, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import LoadingState from '@/components/common/LoadingState.vue'
 import ErrorState from '@/components/common/ErrorState.vue'
 import EmptyState from '@/components/common/EmptyState.vue'
 import InfoAlert from '@/components/common/InfoAlert.vue'
 import RiskTag from '@/components/common/RiskTag.vue'
 import { getRepos } from '@/api/project'
+import { fetchModelCatalog } from '@/api/model'
 import { batchPredict } from '@/api/batch'
 import { levelFromBackend } from '@/utils/format'
-import { PREDICT_MODELS, DEFAULT_MODEL_ID } from '@/utils/models'
+import { DEFAULT_MODEL_ID, buildModelGroups } from '@/utils/models'
 
+const route = useRoute()
 const repos = ref([])
 const repoLoading = ref(true)
 const repoError = ref(null)
 const selectedRepoId = ref(null)
 const selectedModel = ref(DEFAULT_MODEL_ID)
+const modelGroups = ref(buildModelGroups([]))
+const catalogError = ref('')
 const predicting = ref(false)
 const results = ref([])
 const failures = ref([])
@@ -189,7 +197,26 @@ async function handleBatchPredict() {
   }
 }
 
-onMounted(loadRepos)
+async function loadModelCatalog() {
+  catalogError.value = ''
+  try {
+    const res = await fetchModelCatalog()
+    const ids = Array.isArray(res && res.predictable_model_ids) ? res.predictable_model_ids : []
+    modelGroups.value = buildModelGroups(ids)
+  } catch (e) {
+    modelGroups.value = buildModelGroups([])
+    catalogError.value = (e && e.message) || '模型目录加载失败'
+  }
+  // 预选模型：来自模型库的「去批量预测」链接 ?model_id=...
+  const q = typeof route.query.model_id === 'string' ? route.query.model_id : ''
+  const valid = modelGroups.value.some(g => g.options.some(o => o.value === q))
+  if (q && valid) selectedModel.value = q
+}
+
+onMounted(() => {
+  loadRepos()
+  loadModelCatalog()
+})
 </script>
 
 <style scoped>

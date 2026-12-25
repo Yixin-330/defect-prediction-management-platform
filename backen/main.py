@@ -2,11 +2,13 @@ from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from sqlalchemy import func, text
 import uuid
 import json
+import csv
+import math
 
 from database import SessionLocal, engine
 import models
@@ -52,10 +54,17 @@ from adapter import Predictor, ModelError
 # ml/training 下的 8 模型注册表；若只 append，会被 backen/train_validation.py 的旧版（2 模型）抢先。
 sys.path.insert(0, os.path.join(BACKEN_DIR, "ml", "training"))
 try:
-    from user_training import train_dataset, TrainingError, REGISTRY
+    from user_training import train_dataset, TrainingError, REGISTRY, validate_and_preview
     print("✅ 真实训练引擎加载成功！")
 except Exception as e:
     print(f"⚠️ 训练引擎加载失败: {e}")
+
+try:
+    from szz_labeler import label_repo as szz_label_repo, SZZError
+except Exception as e:  # SZZ 模块异常不应阻断服务启动，仅数据集生成不可用
+    szz_label_repo = None
+    SZZError = RuntimeError
+    print(f"⚠️ SZZ 标注模块加载失败: {e}")
 
 MODEL_DIR = os.path.join(BACKEN_DIR, "jit-model-handoff-v1")
 try:
@@ -442,8 +451,13 @@ def get_prediction(
         db.delete(existing)
         db.commit()
 
-    if predictor is None:
-         raise HTTPException(status_code=503, detail="模型不可用，Predictor加载失败")
+    # 解析模型：内置冻结模型，或训练产物 `run_<task_id>:<算法>`
+    requested_model_id = model_id
+    active_predictor, algorithm = resolve_model(model_id)
+    if active_predictor is None:
+        if predictor is None:
+            raise HTTPException(status_code=503, detail="模型不可用，Predictor加载失败")
+        raise HTTPException(status_code=400, detail=f"未知模型: {model_id}")
 
     # 使用提交入库时的真实 14 维特征（与 /batch-predict 同一口径），不再用 hash 伪随机生成
     real_features = {
@@ -454,10 +468,10 @@ def get_prediction(
         "rexp": commit.rexp, "sexp": commit.sexp
     }
 
-    # 构造模型包要求的 Request 格式
+    # 构造模型包要求的 Request 格式（特征契约版本随模型产物走）
     request_body = {
-        "feature_schema_version": "jit14-v5-preliminary",  # 与 feature_schema.json 的 version 一致
-        "model_id": model_id,
+        "feature_schema_version": active_predictor.schema["version"],
+        "model_id": algorithm,
         "records": [{
             "project_id": "course-project",
             "commit_sha": commit.hash.lower(),
@@ -465,16 +479,16 @@ def get_prediction(
         }]
     }
 
-    # 调用 8 模型包
+    # 调用模型推理
     try:
-        result = predictor.predict_batch(request_body)
+        result = active_predictor.predict_batch(request_body)
         record_result = result["results"][0]
         
         if record_result["status"] != "success":
             raise HTTPException(status_code=400, detail=f"推理失败: {record_result.get('error')}")
             
         risk_score = record_result["risk_score"]
-        model_id = record_result["model_id"]
+        model_id = requested_model_id  # 保持完整模型标识（含用户训练产物命名空间）
     except HTTPException:
         raise  # 推理失败(400)等主动抛出的 HTTP 异常应原样返回，不能被下面的兜底改写成 500
     except ModelError as e:
@@ -684,9 +698,11 @@ def batch_predict(
     model_id: str = "logistic_regression",
     db: Session = Depends(get_db)
 ):
-    if predictor is None:
-        raise HTTPException(status_code=503, detail="模型包未加载，无法执行批量预测")
-    if model_id not in predictor.manifest["models"]:
+    requested_model_id = model_id
+    active_predictor, algorithm = resolve_model(model_id)
+    if active_predictor is None:
+        if predictor is None:
+            raise HTTPException(status_code=503, detail="模型包未加载，无法执行批量预测")
         raise HTTPException(status_code=400, detail=f"未知模型: {model_id}")
 
     commits = db.query(models.Commit).filter(models.Commit.repository_id == repo_id).all()
@@ -716,12 +732,12 @@ def batch_predict(
     for start in range(0, len(records), batch_size):
         chunk = records[start:start + batch_size]
         request_body = {
-            "feature_schema_version": predictor.schema["version"],
-            "model_id": model_id,
+            "feature_schema_version": active_predictor.schema["version"],
+            "model_id": algorithm,
             "records": chunk
         }
         try:
-            response = predictor.predict_batch(request_body)
+            response = active_predictor.predict_batch(request_body)
         except ModelError as e:
             # 整批被拒（如特征契约不符）：逐条记录明确原因，不静默跳过
             print(f"批量推理第 {start // batch_size + 1} 批失败: {e}")
@@ -813,25 +829,271 @@ class ModelTrainRequest(BaseModel):
     val_ratio: float = 0.15
     test_ratio: float = 0.15
 
-# 数据集生成与「数据集训练」入口尚未接入真实实现，直接返回 501，
-# 避免任何调用方拿到模拟/占位数据并误当成后端检测结果。
-# 真实训练链路为 /models/train-upload（调用真实训练引擎并产出真实指标）。
+# ========== SZZ 数据集生成与「数据集训练」链路 ==========
+_TRAIN_FEATURES = 'ns nd nf entropy la ld lt fix ndev age nuc exp rexp sexp'.split()
+_TRAIN_COUNTS = set(_TRAIN_FEATURES) - {'entropy', 'age', 'rexp'}
+_DATASET_INT_FEATURES = set(_TRAIN_FEATURES) - {"entropy", "age", "rexp"}
+_USER_PREDICTORS = {}  # (run_dir, manifest mtime) -> Predictor，按需加载并复用
 
-# 接口：生成数据集（未实现，不返回模拟数据）
+
+def _dataset_dir():
+    path = os.path.join(UPLOAD_DIR, "datasets")
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def _dataset_meta_path(dataset_id):
+    return os.path.join(_dataset_dir(), f"{dataset_id}.json")
+
+
+def _load_dataset_meta(dataset_id):
+    if not dataset_id or any(ch in dataset_id for ch in ("/", "\\", "..")):
+        return None
+    path = _dataset_meta_path(dataset_id)
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _commit_feature_row(commit):
+    """把库内提交转成训练引擎接受的 14 维特征；不合法时返回 (None, 原因)。"""
+    values = {}
+    for key in _TRAIN_FEATURES:
+        raw = getattr(commit, key, None)
+        if raw is None:
+            return None, f"缺少特征 {key}"
+        try:
+            value = int(raw) if key in _DATASET_INT_FEATURES else float(raw)
+        except (TypeError, ValueError):
+            return None, f"特征 {key} 非法"
+        if key in _DATASET_INT_FEATURES and float(raw) != value:
+            return None, f"计数特征 {key} 非整数"
+        if not math.isfinite(value) or value < 0:
+            return None, f"特征 {key} 超出范围"
+        values[key] = value
+    if values["ns"] < 1 or values["nd"] < 1 or values["nf"] < 1:
+        return None, "ns/nd/nf 需 ≥1"
+    if values["fix"] not in (0, 1):
+        return None, "fix 需为 0/1"
+    if values["la"] + values["ld"] <= 0:
+        return None, "la+ld 需大于 0（无代码行改动的提交无法用于 effort 评估）"
+    return values, None
+
+
+def _is_safe_run_folder(folder: str) -> bool:
+    return folder.startswith("run_") and all(c.isalnum() or c in "_-" for c in folder)
+
+
+def user_model_ids() -> list:
+    """列出所有训练产物中可用的「run_<task_id>:<算法>」模型标识。"""
+    result = []
+    if os.path.isdir(UPLOAD_DIR):
+        for folder in sorted(os.listdir(UPLOAD_DIR)):
+            if not _is_safe_run_folder(folder):
+                continue
+            manifest_path = os.path.join(UPLOAD_DIR, folder, "manifest.json")
+            if not os.path.exists(manifest_path):
+                continue
+            try:
+                with open(manifest_path, encoding="utf-8") as f:
+                    manifest = json.load(f)
+            except Exception:
+                continue
+            for name in (manifest.get("models") or {}):
+                result.append(f"{folder}:{name}")
+    return result
+
+
+def resolve_model(model_id: str):
+    """解析 model_id -> (Predictor, 模型名)：冻结模型包的 8 个模型，或 `run_<task_id>:<算法>` 训练产物。"""
+    if predictor is not None and model_id in getattr(predictor, "manifest", {}).get("models", {}):
+        return predictor, model_id
+    if ":" not in model_id:
+        return None, None
+    folder, algorithm = model_id.split(":", 1)
+    if not _is_safe_run_folder(folder):
+        return None, None
+    run_dir = os.path.join(UPLOAD_DIR, folder)
+    manifest_path = os.path.join(run_dir, "manifest.json")
+    if not os.path.exists(manifest_path):
+        return None, None
+    try:
+        key = (run_dir, os.path.getmtime(manifest_path))
+        cached = _USER_PREDICTORS.get(key)
+        if cached is None:
+            cached = Predictor(run_dir)
+            _USER_PREDICTORS[key] = cached
+        if algorithm not in cached.manifest.get("models", {}):
+            return None, None
+        return cached, algorithm
+    except Exception:
+        return None, None
+
+
+# 接口：列出已生成的仓库数据集（供「训练与模型库」页选择数据集训练）
+@app.get("/datasets")
+def list_datasets():
+    datasets = []
+    if os.path.isdir(_dataset_dir()):
+        for name in os.listdir(_dataset_dir()):
+            if not name.endswith(".json"):
+                continue
+            try:
+                meta = _load_dataset_meta(name[:-5])
+            except Exception:
+                meta = None
+            if not isinstance(meta, dict):
+                continue
+            datasets.append({
+                "dataset_id": meta.get("dataset_id", name[:-5]),
+                "dataset_name": meta.get("dataset_name"),
+                "repo_id": meta.get("repo_id"),
+                "repo_name": meta.get("repo_name"),
+                "rows": meta.get("rows"),
+                "positives": meta.get("positives"),
+                "negatives": meta.get("negatives"),
+                "trainable": meta.get("trainable"),
+                "train_blocker": meta.get("train_blocker"),
+                "label_source": meta.get("label_source"),
+                "created_at": meta.get("created_at"),
+                "csv_exists": bool(meta.get("csv_path") and os.path.exists(meta["csv_path"])),
+            })
+    datasets.sort(key=lambda item: item.get("created_at") or "", reverse=True)
+    return {"total": len(datasets), "datasets": datasets}
+
+
+# 接口：生成带 SZZ 标签的 14 维训练数据集（真实标注，不造标签）
 @app.post("/datasets/generate")
 def generate_dataset(request: DatasetGenerateRequest, background_tasks: BackgroundTasks, db: Session = Depends(get_db)):
-    raise HTTPException(
-        status_code=501,
-        detail="数据集生成（SZZ 标注与 14 维特征提取）尚未实现，不提供模拟数据；真实训练请使用 /models/train-upload"
-    )
+    repo = db.query(models.Repository).filter(models.Repository.id == request.repo_id).first()
+    if repo is None:
+        raise HTTPException(status_code=404, detail="仓库不存在")
+    local_path = repo_local_path(repo.url)
+    if not os.path.isdir(local_path):
+        raise HTTPException(status_code=400, detail="仓库尚未克隆到本地，请先完成仓库接入")
+    commits = db.query(models.Commit).filter(models.Commit.repository_id == repo.id).all()
+    if not commits:
+        raise HTTPException(status_code=400, detail="仓库没有提交记录，无法生成数据集")
+    if szz_label_repo is None:
+        raise HTTPException(status_code=503, detail="SZZ 标注模块不可用")
+    try:
+        szz_result = szz_label_repo(local_path)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"SZZ 标注失败: {exc}")
+    labels = szz_result.get("labels", {})
 
-# 接口：触发模型训练（未实现，不返回模拟指标）
+    project_id = f"repo-{repo.id}"
+    rows, skipped = [], {}
+    for commit in commits:
+        sha = (commit.hash or "").strip().lower()
+        if len(sha) != 40 or any(ch not in "0123456789abcdef" for ch in sha):
+            skipped["非法提交哈希"] = skipped.get("非法提交哈希", 0) + 1
+            continue
+        features, reason = _commit_feature_row(commit)
+        if features is None:
+            skipped[reason] = skipped.get(reason, 0) + 1
+            continue
+        if commit.date is None:
+            skipped["缺少提交时间"] = skipped.get("缺少提交时间", 0) + 1
+            continue
+        moment = commit.date if commit.date.tzinfo else commit.date.replace(tzinfo=timezone.utc)
+        label = 1 if labels.get(sha, 0) == 1 else 0
+        commit.is_bug_inducing = label  # 标签回写库，供审查/追溯查询
+        rows.append({
+            "project_id": project_id, "commit_hash": sha,
+            "commit_time": moment.astimezone(timezone.utc).isoformat(),
+            "is_bug_inducing": label,
+            **{key: features[key] for key in _TRAIN_FEATURES},
+        })
+    if not rows:
+        reason_text = "；".join(f"{k} {v} 条" for k, v in skipped.items()) or "无可训练提交"
+        raise HTTPException(status_code=400, detail=f"没有可用于训练的提交记录：{reason_text}")
+    rows.sort(key=lambda r: (r["commit_time"], r["project_id"], r["commit_hash"]))
+    db.commit()
+
+    dataset_id = "ds_" + uuid.uuid4().hex[:12]
+    csv_path = os.path.join(_dataset_dir(), f"{dataset_id}.csv")
+    with open(csv_path, "w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(
+            f, fieldnames=["project_id", "commit_hash", "commit_time", "is_bug_inducing", *_TRAIN_FEATURES]
+        )
+        writer.writeheader()
+        writer.writerows(rows)
+
+    positives = sum(row["is_bug_inducing"] for row in rows)
+    trainable, train_blocker, summary = True, None, None
+    try:
+        _, summary = validate_and_preview(csv_path)
+    except Exception as exc:  # 样本不足/单类别等：数据集照常保存，但明确告知训练会被拒
+        trainable, train_blocker = False, str(exc)
+
+    meta = {
+        "dataset_id": dataset_id,
+        "dataset_name": request.dataset_name,
+        "repo_id": repo.id,
+        "repo_name": repo.name,
+        "project_id": project_id,
+        "csv_path": csv_path,
+        "rows": len(rows),
+        "positives": positives,
+        "negatives": len(rows) - positives,
+        "skipped": skipped,
+        "label_source": szz_result.get("stats", {}).get("label_source", "szz-heuristic-v1"),
+        "szz_stats": szz_result.get("stats", {}),
+        "trainable": trainable,
+        "train_blocker": train_blocker,
+        "created_at": datetime.now().isoformat(),
+    }
+    with open(_dataset_meta_path(dataset_id), "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+
+    return {
+        "dataset_id": dataset_id,
+        "dataset_name": request.dataset_name,
+        "repo_id": repo.id,
+        "rows": meta["rows"],
+        "positives": positives,
+        "negatives": meta["negatives"],
+        "skipped": skipped,
+        "label_source": meta["label_source"],
+        "trainable": trainable,
+        "train_blocker": train_blocker,
+        "summary": summary,
+    }
+
+
+# 接口：用已生成的数据集触发真实训练（复用上传训练同一训练引擎）
 @app.post("/models/train")
 def train_model(request: ModelTrainRequest, background_tasks: BackgroundTasks):
-    raise HTTPException(
-        status_code=501,
-        detail="数据集训练入口尚未接入真实训练引擎，不返回模拟指标；请使用 /models/train-upload"
+    if request.model_type not in REGISTRY:
+        raise HTTPException(
+            status_code=400,
+            detail=f"不支持的模型: {request.model_type}；可选: {', '.join(REGISTRY)}",
+        )
+    meta = _load_dataset_meta(request.dataset_id)
+    if meta is None:
+        raise HTTPException(status_code=404, detail="数据集不存在，请先调用 /datasets/generate")
+    csv_path = meta.get("csv_path")
+    if not csv_path or not os.path.exists(csv_path):
+        raise HTTPException(status_code=410, detail="数据集文件已丢失，请重新生成")
+    ratios = (request.train_ratio, request.val_ratio, request.test_ratio)
+    if any(r <= 0 or r >= 1 for r in ratios) or abs(sum(ratios) - 1) > 1e-6:
+        raise HTTPException(status_code=400, detail="train_ratio/val_ratio/test_ratio 需为正数且和为 1")
+
+    task_id = str(uuid.uuid4())
+    output_dir = os.path.join(UPLOAD_DIR, f"run_{task_id}")
+    task_status_db[task_id] = {"status": "pending", "message": "数据集已就绪，正在排队训练"}
+    background_tasks.add_task(
+        run_user_training, csv_path, output_dir, task_id, [request.model_type], False,
+        ratios, request.dataset_id, f"SZZ-REPO-{meta.get('repo_id')}-v1",
     )
+    return {
+        "task_id": task_id,
+        "dataset_id": request.dataset_id,
+        "models": [request.model_type],
+        "message": "训练任务已提交，请通过 /tasks/{task_id} 查询进度",
+    }
 
 # ========== 用户自定义训练链路 ==========
 UPLOAD_DIR = os.path.join(BACKEN_DIR, "user_uploads")
@@ -841,10 +1103,6 @@ os.makedirs(UPLOAD_DIR, exist_ok=True)
 # 训练引擎要求 14 维特征 + is_bug_inducing 标签。这里做适配：
 # 按 hash 关联数据库补齐特征，Mock 生成 0/1 标签并扩充样本量，转成训练格式。
 # 目的仅是把端到端流程跑通；已是标准训练格式的 CSV（含标签+特征）原样通过。
-_TRAIN_FEATURES = 'ns nd nf entropy la ld lt fix ndev age nuc exp rexp sexp'.split()
-_TRAIN_COUNTS = set(_TRAIN_FEATURES) - {'entropy', 'age', 'rexp'}
-
-
 def _fit_export_csv_to_trainable(src_path, task_id, output_dir):
     """把导出 CSV 转成训练引擎可读格式。返回 (csv路径, 是否做了 mock 适配)。"""
     import csv as _csv
@@ -989,15 +1247,17 @@ async def train_with_uploaded_file(
         "message": "文件已成功上传，正在后台进行数据校验和模型训练，请通过 /tasks/{task_id} 查询进度"
     }
 
-def run_user_training(csv_path: str, output_dir: str, task_id: str, model_ids: list = None, mock_fit: bool = False):
+def run_user_training(csv_path: str, output_dir: str, task_id: str, model_ids: list = None,
+                      mock_fit: bool = False, ratios=(0.7, 0.15, 0.15), dataset_id: str = None,
+                      dataset_version: str = "user-custom-v1"):
     model_ids = model_ids or ["logistic_regression"]
     task_status_db[task_id] = {"status": "processing", "message": "正在校验数据并训练模型..."}
     try:
         # 真实调用组长的训练引擎，训练用户勾选的全部模型
         train_dataset(
             csv_path, output_dir,
-            dataset_version="user-custom-v1", feature_schema_version="team-kamei14-v1",
-            models=tuple(model_ids), mode="per_project"
+            dataset_version=dataset_version, feature_schema_version="team-kamei14-v1",
+            models=tuple(model_ids), ratios=tuple(ratios), mode="per_project"
         )
         
         # 👇 训练完成后，去读取真实的评估指标和模型信息
@@ -1026,7 +1286,9 @@ def run_user_training(csv_path: str, output_dir: str, task_id: str, model_ids: l
             "models": model_ids,
             "metrics": metrics,  # 👈 前端可以直接拿这个画图表
             "output_dir": output_dir,
-            "data_source": "mock_fit" if mock_fit else "user_csv"
+            "data_source": "mock_fit" if mock_fit else "user_csv",
+            **({"dataset_id": dataset_id} if dataset_id else {}),
+            **({"model_ids": [f"{os.path.basename(output_dir)}:{m}" for m in model_ids]}),
         }
     except Exception as e:
         task_status_db[task_id] = {"status": "failed", "message": f"训练异常: {str(e)}"}
@@ -1048,4 +1310,4 @@ def list_trained_models():
                         with open(metrics_path, "r", encoding="utf-8") as f:
                             model_info["metrics"] = json.load(f)
                     models_list.append(model_info)
-    return {"total": len(models_list), "models": models_list}
+    return {"total": len(models_list), "models": models_list, "predictable_model_ids": user_model_ids()}
