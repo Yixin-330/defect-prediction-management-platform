@@ -1,16 +1,47 @@
 import os
 import logging
+from pathlib import Path
 from git import Repo, GitCommandError
 
 logger = logging.getLogger(__name__)
 
-def clone_and_parse_repo(repo_url: str, local_dir: str = "./cloned_repos"):
+# 本地克隆目录固定在后端目录下，不依赖进程启动时的工作目录
+CLONED_REPOS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cloned_repos")
+
+
+def _repo_name(repo_url: str) -> str:
+    return repo_url.rstrip("/").split("/")[-1].replace(".git", "")
+
+
+def repo_local_path(repo_url: str) -> str:
+    """按 URL 推导本地克隆目录的绝对路径。"""
+    return os.path.join(CLONED_REPOS_DIR, _repo_name(repo_url))
+
+
+def _resolve_local_repo(repo_url: str, commit_hash: str):
+    """先按 URL 找目录；找不到时在克隆根目录里挑能解析该提交的仓库。"""
+    primary = repo_local_path(repo_url)
+    if os.path.exists(primary):
+        return primary
+    root = Path(CLONED_REPOS_DIR)
+    if root.is_dir():
+        for path in sorted(root.iterdir()):
+            if not path.is_dir():
+                continue
+            try:
+                Repo(str(path)).commit(commit_hash)
+                return str(path)
+            except Exception:
+                continue
+    return None
+
+
+def clone_and_parse_repo(repo_url: str, local_dir: str = CLONED_REPOS_DIR):
     # 1. 确保本地存放仓库的文件夹存在
     os.makedirs(local_dir, exist_ok=True)
-    
+
     # 2. 从 URL 中提取仓库名，比如 https://github.com/xxx/MyRepo.git 提取出 MyRepo
-    repo_name = repo_url.rstrip("/").split("/")[-1].replace(".git", "")
-    repo_path = os.path.join(local_dir, repo_name)
+    repo_path = os.path.join(local_dir, _repo_name(repo_url))
 
     # 3. 如果本地已经有这个仓库了，就拉取更新；没有就克隆
     if os.path.exists(repo_path):
@@ -36,19 +67,26 @@ def clone_and_parse_repo(repo_url: str, local_dir: str = "./cloned_repos"):
 
     return commits
 
+
 def get_commit_diff(repo_url: str, commit_hash: str):
-    repo_name = repo_url.rstrip("/").split("/")[-1].replace(".git", "")
-    repo_path = os.path.join("./cloned_repos", repo_name)
-    if not os.path.exists(repo_path):
-        return "仓库本地不存在，请先克隆"
+    repo_path = _resolve_local_repo(repo_url, commit_hash)
+    if repo_path is None:
+        logger.warning("未找到可解析提交 %s 的本地克隆目录（仓库 %s）", commit_hash[:8], repo_url)
+        return ""
     try:
         repo = Repo(repo_path)
         commit = repo.commit(commit_hash)
-        # 获取该提交与其父提交的 diff
+        # 获取该提交与其父提交的 diff；拼接全部文件，不再只返回第一个
         if commit.parents:
-            diff = commit.parents[0].diff(commit, create_patch=True)
-            # 返回第一个文件的 diff 文本内容
-            return diff[0].diff.decode('utf-8') if diff else "无差异内容"
+            diffs = commit.parents[0].diff(commit, create_patch=True)
+            patches = []
+            for item in diffs:
+                raw = item.diff
+                if isinstance(raw, bytes):
+                    raw = raw.decode("utf-8", errors="replace")
+                if raw:
+                    patches.append(raw)
+            return "\n".join(patches) if patches else "无差异内容"
         return "初始提交，无父节点差异"
     except Exception as e:
         return f"获取 diff 失败: {str(e)}"

@@ -160,7 +160,9 @@ def test_read_commit_diff(client, sample_data):
     r = client.get(f"/commits/{commit.id}/diff")
     # Assert
     assert r.status_code == 200
-    assert r.json() == {"commit_id": commit.id, "hash": commit.hash, "diff": "mock diff"}
+    body = r.json()
+    assert body["commit_id"] == commit.id and body["hash"] == commit.hash
+    assert body["diff"] == "mock diff" and body["diff_available"] is True
 
 # 不存在提交查 diff 返回 404
 def test_read_commit_diff_not_found(client):
@@ -216,3 +218,14 @@ def test_export_repo_dataset_not_found(client):
     r = client.get(f"/repos/{rid}/dataset.csv")
     # Assert
     assert r.status_code == 404 and r.json()["detail"] == "仓库不存在"
+
+# 本地克隆缺失时 diff 为空且标记不可用
+def test_read_commit_diff_unavailable(client, sample_data, monkeypatch):
+    # Arrange
+    commit = sample_data["commits"][0]
+    monkeypatch.setattr(main, "get_commit_diff", lambda url, sha: "")
+    # Act
+    r = client.get(f"/commits/{commit.id}/diff")
+    # Assert
+    assert r.status_code == 200
+    assert r.json()["diff"] == "" and r.json()["diff_available"] is False

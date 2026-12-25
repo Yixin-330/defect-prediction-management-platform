@@ -10,7 +10,7 @@ import json
 
 from database import SessionLocal, engine
 import models
-from git_parser import clone_and_parse_repo, get_commit_diff
+from git_parser import clone_and_parse_repo, get_commit_diff, repo_local_path
 from feature_extractor import extract_features
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -42,19 +42,22 @@ import shutil
 from fastapi import File, UploadFile, Form
 
 
-sys.path.append(os.path.abspath("jit-model-handoff-v1"))
+# 后端资源一律按本文件位置定位，不依赖进程启动时的工作目录
+BACKEN_DIR = os.path.dirname(os.path.abspath(__file__))
+
+sys.path.append(os.path.join(BACKEN_DIR, "jit-model-handoff-v1"))
 from adapter import Predictor, ModelError
 
 # 必须插到最前：user_training.py 内部 `from train_validation import REGISTRY` 要拿到
 # ml/training 下的 8 模型注册表；若只 append，会被 backen/train_validation.py 的旧版（2 模型）抢先。
-sys.path.insert(0, os.path.abspath("ml/training"))
+sys.path.insert(0, os.path.join(BACKEN_DIR, "ml", "training"))
 try:
     from user_training import train_dataset, TrainingError, REGISTRY
     print("✅ 真实训练引擎加载成功！")
 except Exception as e:
     print(f"⚠️ 训练引擎加载失败: {e}")
 
-MODEL_DIR = os.path.abspath("jit-model-handoff-v1")
+MODEL_DIR = os.path.join(BACKEN_DIR, "jit-model-handoff-v1")
 try:
     predictor = Predictor(MODEL_DIR)
     print("✅ 8 模型 Predictor 加载成功！")
@@ -152,8 +155,7 @@ def list_repos(db: Session = Depends(get_db)):
 def _extract_commit_features(repo_url: str) -> dict:
     """克隆后按 14 维口径在线提取特征；提取失败只降级，不阻断克隆入库。"""
     try:
-        repo_name = repo_url.rstrip("/").split("/")[-1].replace(".git", "")
-        return extract_features(os.path.join("./cloned_repos", repo_name))
+        return extract_features(repo_local_path(repo_url))
     except Exception as e:
         print(f"⚠️ 特征提取跳过（提交特征保持默认值）: {e}")
         return {}
@@ -667,9 +669,14 @@ def read_commit_diff(commit_id: int, db: Session = Depends(get_db)):
         raise HTTPException(status_code=404, detail="提交不存在")
     repo = db.query(models.Repository).filter(models.Repository.id == commit.repository_id).first()
     
-    # 调用函数
+    # 调用函数；本地克隆目录缺失时返回空 diff，由前端展示空状态，不再把错误文案当代码渲染
     diff_text = get_commit_diff(repo.url, commit.hash)
-    return {"commit_id": commit_id, "hash": commit.hash, "diff": diff_text}
+    return {
+        "commit_id": commit_id,
+        "hash": commit.hash,
+        "diff": diff_text,
+        "diff_available": bool(diff_text) and not diff_text.startswith("获取 diff 失败"),
+    }
 
 @app.post("/repos/{repo_id}/batch-predict")
 def batch_predict(
@@ -827,7 +834,7 @@ def train_model(request: ModelTrainRequest, background_tasks: BackgroundTasks):
     )
 
 # ========== 用户自定义训练链路 ==========
-UPLOAD_DIR = "./user_uploads"
+UPLOAD_DIR = os.path.join(BACKEN_DIR, "user_uploads")
 os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 # 『数据集与清洗』页导出的 CSV 只有提交元信息（hash/author/date/message），

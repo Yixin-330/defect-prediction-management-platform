@@ -1,8 +1,10 @@
+import os
 from sqlalchemy import create_engine
 from sqlalchemy.orm import declarative_base, sessionmaker
 
-# 使用 SQLite 数据库，它只是一个文件，非常适合开发阶段
-SQLALCHEMY_DATABASE_URL = "sqlite:///./sql_app.db"
+# 使用 SQLite 数据库；路径按本文件位置固定，不依赖进程启动时的工作目录
+DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sql_app.db")
+SQLALCHEMY_DATABASE_URL = "sqlite:///" + DB_PATH.replace("\\", "/")
 
 engine = create_engine(
     SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False}

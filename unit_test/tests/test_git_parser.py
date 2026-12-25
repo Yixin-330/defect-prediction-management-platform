@@ -126,7 +126,7 @@ def test_clone_and_parse_repo_returns_all_commits(client, monkeypatch, tmp_path)
     assert len(commits) == 100
 
 
-# 本地仓库缺失返回提示
+# 本地仓库缺失返回空 diff，由前端展示空状态
 def test_get_commit_diff_missing_local_repo(client, monkeypatch):
     # Arrange
     _stub_os(monkeypatch, exists_result=False)
@@ -135,7 +135,7 @@ def test_get_commit_diff_missing_local_repo(client, monkeypatch):
     result = git_parser.get_commit_diff("https://example.com/absent.git", "a" * 40)
 
     # Assert
-    assert result == "仓库本地不存在，请先克隆"
+    assert result == ""
 
 
 # 有父提交时返回 diff
@@ -230,3 +230,55 @@ def test_extract_features_empty_commit_minimal_values(client, tmp_path):
     # Assert
     assert (feat["ns"], feat["nd"], feat["nf"]) == (1, 1, 1)
     assert feat["la"] == 1 and feat["ld"] == 0 and feat["fix"] == 0
+
+
+# 本地克隆目录是绝对路径，不随工作目录变化
+def test_repo_local_path_is_absolute(client, monkeypatch, tmp_path):
+    # Arrange
+    monkeypatch.chdir(tmp_path)
+
+    # Act
+    path = git_parser.repo_local_path("https://example.com/demo.git")
+
+    # Assert
+    assert os.path.isabs(path)
+    assert path == os.path.join(os.path.dirname(os.path.abspath(git_parser.__file__)), "cloned_repos", "demo")
+
+
+# 多文件提交返回全部文件的 diff 内容
+def test_get_commit_diff_returns_all_file_patches(client, monkeypatch):
+    # Arrange
+    parent = SimpleNamespace(diff=lambda commit, create_patch: [
+        SimpleNamespace(diff=b"--- a/x.py\n+++ b/x.py\n+1\n"),
+        SimpleNamespace(diff=b"--- a/y.py\n+++ b/y.py\n+2\n"),
+    ])
+    _stub_os(monkeypatch, exists_result=True)
+    monkeypatch.setattr(git_parser.Repo, "__init__", lambda self, path: None)
+    monkeypatch.setattr(git_parser.Repo, "commit", lambda self, sha: SimpleNamespace(parents=[parent]))
+
+    # Act
+    result = git_parser.get_commit_diff("https://example.com/demo.git", "a" * 40)
+
+    # Assert
+    assert "+1" in result and "+2" in result
+
+
+# 目录名与 URL 不一致时按提交哈希兜底定位仓库
+def test_get_commit_diff_falls_back_to_matching_repo(client, monkeypatch, tmp_path):
+    # Arrange
+    local = tmp_path / "renamed"
+    repo = Repo.init(local)
+    actor = Actor("alice", "alice@example.com")
+    (local / "a.py").write_text("one\n", encoding="utf-8")
+    repo.index.add(["a.py"])
+    repo.index.commit("init", author=actor, committer=actor)
+    (local / "a.py").write_text("one\ntwo\n", encoding="utf-8")
+    repo.index.add(["a.py"])
+    second = repo.index.commit("fix", author=actor, committer=actor)
+    monkeypatch.setattr(git_parser, "CLONED_REPOS_DIR", str(tmp_path))
+
+    # Act
+    result = git_parser.get_commit_diff("https://example.com/old-name.git", second.hexsha)
+
+    # Assert
+    assert "+two" in result
