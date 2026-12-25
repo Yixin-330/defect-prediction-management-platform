@@ -1,6 +1,9 @@
 # [AI生成-人工修改] 来源：AI 生成初稿，人工重写断言逻辑、补充业务场景与调整测试数据；
 # 提示词归档：prompts/test_api_repos.md
 
+import csv
+import io
+
 import pytest
 import main
 import models
@@ -75,7 +78,10 @@ def test_clone_repo(client, monkeypatch, clone_twice):
     r = client.post("/repos/clone", json={"repo_url": url})
     # Assert
     assert r.status_code == 200
-    assert r.json()["total_commits_saved"] == 2
+    body = r.json()
+    assert body["total_commits_saved"] == 2
+    assert body["inserted"] == (0 if clone_twice else 2)
+    assert body["updated"] == (2 if clone_twice else 0)
     rid = r.json()["repository_id"]
     assert client.get(f"/repos/{rid}/commits").json()["total"] == 2
 
@@ -164,3 +170,49 @@ def test_read_commit_diff_not_found(client):
     r = client.get(f"/commits/{cid}/diff")
     # Assert
     assert r.status_code == 404
+
+# 重复接入保留原提交、预测与审查历史
+def test_clone_repo_keeps_history(client, sample_data, monkeypatch):
+    # Arrange
+    repo = sample_data["repo"]
+    old_ids = {c.hash: c.id for c in sample_data["commits"]}
+    monkeypatch.setattr(main, "clone_and_parse_repo", lambda url, local_dir=None: [
+        {"hash": "a" * 40, "author": "alice", "email": "alice@example.com",
+         "message": "commit 0", "date": "2023-11-09T16:00:00+00:00"},
+        {"hash": "b" * 40, "author": "alice", "email": "alice@example.com",
+         "message": "commit 1", "date": "2023-11-09T16:00:01+00:00"},
+    ])
+    # Act
+    r = client.post("/repos/clone", json={"repo_url": repo.url})
+    # Assert
+    assert r.status_code == 200 and r.json()["repository_id"] == repo.id
+    assert r.json()["updated"] == 2
+    with database.SessionLocal() as db:
+        commits = db.query(models.Commit).filter(models.Commit.repository_id == repo.id).all()
+        assert {c.hash: c.id for c in commits} == old_ids
+        assert db.get(models.Prediction, sample_data["prediction"].id) is not None
+        assert db.get(models.Review, sample_data["review"].id) is not None
+
+# 导出完整数据集含全部提交与 14 维特征列
+def test_export_repo_dataset(client, sample_data):
+    # Arrange
+    rid = sample_data["repo"].id
+    # Act
+    r = client.get(f"/repos/{rid}/dataset.csv")
+    # Assert
+    assert r.status_code == 200
+    assert "attachment" in r.headers["content-disposition"]
+    rows = list(csv.DictReader(io.StringIO(r.content.decode("utf-8-sig"))))
+    assert len(rows) == 2
+    assert set(rows[0]) == {"hash", "author", "date", "message", "is_bug_inducing", *main.FEATURE_KEYS}
+    assert rows[0]["hash"] == "a" * 40 and rows[1]["hash"] == "b" * 40
+    assert int(rows[0]["ns"]) == 5 and float(rows[0]["la"]) == 100
+
+# 导出不存在仓库返回 404
+def test_export_repo_dataset_not_found(client):
+    # Arrange
+    rid = 99999
+    # Act
+    r = client.get(f"/repos/{rid}/dataset.csv")
+    # Assert
+    assert r.status_code == 404 and r.json()["detail"] == "仓库不存在"

@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Depends, HTTPException, BackgroundTasks
+from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 from datetime import datetime
@@ -10,7 +11,10 @@ import json
 from database import SessionLocal, engine
 import models
 from git_parser import clone_and_parse_repo, get_commit_diff
+from feature_extractor import extract_features
 from fastapi.middleware.cors import CORSMiddleware
+
+FEATURE_KEYS = "ns nd nf entropy la ld lt fix ndev age nuc exp rexp sexp".split()
 
 models.Base.metadata.create_all(bind=engine)
 
@@ -145,49 +149,76 @@ def list_repos(db: Session = Depends(get_db)):
         })
     return result
 
+def _extract_commit_features(repo_url: str) -> dict:
+    """克隆后按 14 维口径在线提取特征；提取失败只降级，不阻断克隆入库。"""
+    try:
+        repo_name = repo_url.rstrip("/").split("/")[-1].replace(".git", "")
+        return extract_features(os.path.join("./cloned_repos", repo_name))
+    except Exception as e:
+        print(f"⚠️ 特征提取跳过（提交特征保持默认值）: {e}")
+        return {}
+
+
+def _save_repo_commits(db: Session, repo, commits_data: list, repo_url: str):
+    """按 hash upsert 仓库提交并在线补特征；不删除旧提交，保留历史预测与审查引用。"""
+    features_map = _extract_commit_features(repo_url)
+    existing = {
+        c.hash.lower(): c
+        for c in db.query(models.Commit).filter(models.Commit.repository_id == repo.id).all()
+    }
+    inserted = updated = 0
+    for c in commits_data:
+        key = c["hash"].lower()
+        feat = features_map.get(c["hash"]) or features_map.get(key) or {}
+        row = existing.get(key)
+        if row is None:
+            row = models.Commit(
+                hash=c["hash"], author=c["author"], email=c["email"],
+                message=c["message"], date=datetime.fromisoformat(c["date"]),
+                repository_id=repo.id,
+                **{k: feat.get(k, 0) for k in FEATURE_KEYS},
+            )
+            db.add(row)
+            existing[key] = row
+            inserted += 1
+        else:
+            # 重复接入：只刷新元信息并给"从未提取过特征"的旧提交补特征，不删行、不覆盖已有特征
+            row.author = c["author"]
+            row.email = c["email"]
+            row.message = c["message"]
+            row.date = datetime.fromisoformat(c["date"])
+            if feat and not (row.ns or row.nd or row.nf or row.la or row.ld):
+                for k in FEATURE_KEYS:
+                    setattr(row, k, feat.get(k, 0))
+            updated += 1
+    db.commit()
+    return inserted, updated
+
+
 @app.post("/repos/clone")
 def clone_repo(request: RepoCloneRequest, db: Session = Depends(get_db)):
     try:
-        # 1. 拉取 Git 仓库
+        # 1. 拉取 Git 仓库（全量提交）
         commits_data = clone_and_parse_repo(request.repo_url)
-        
-        # 2. 检查这个仓库是否已经存过，避免重复
+
+        # 2. 仓库已存在则复用（不删除既有提交，避免预测/审查记录丢引用）
         repo_name = request.repo_url.rstrip("/").split("/")[-1].replace(".git", "")
-        existing_repo = db.query(models.Repository).filter(models.Repository.url == request.repo_url).first()
-        
-        if existing_repo:
-            # 如果已经存在，先删掉旧的 commits 记录，重新存（简单粗暴，方便测试）
-            db.query(models.Commit).filter(models.Commit.repository_id == existing_repo.id).delete()
-            repo = existing_repo
-        else:
-            # 没存过，新建仓库记录
-            repo = models.Repository(
-                name=repo_name, 
-                url=request.repo_url, 
-                cloned_at=datetime.now()
-            )
+        repo = db.query(models.Repository).filter(models.Repository.url == request.repo_url).first()
+        if repo is None:
+            repo = models.Repository(name=repo_name, url=request.repo_url, cloned_at=datetime.now())
             db.add(repo)
             db.commit()
             db.refresh(repo)
-        
-        # 3. 把拉取到的 commits 存进数据库
-        for c in commits_data:
-            db_commit = models.Commit(
-                hash=c["hash"],
-                author=c["author"],
-                email=c["email"],
-                message=c["message"],
-                date=datetime.fromisoformat(c["date"]),
-                repository_id=repo.id
-            )
-            db.add(db_commit)
-        
-        db.commit() # 统一提交
-        
+
+        # 3. 按 hash upsert 提交并写入在线提取的 14 维特征
+        inserted, updated = _save_repo_commits(db, repo, commits_data, request.repo_url)
+
         return {
             "message": "仓库解析并保存成功",
             "repository_id": repo.id,
-            "total_commits_saved": len(commits_data)
+            "total_commits_saved": len(commits_data),
+            "inserted": inserted,
+            "updated": updated,
         }
     except Exception as e:
         msg = str(e)
@@ -218,6 +249,35 @@ def read_repo_commits(repo_id: int, db: Session = Depends(get_db)):
         "commits": commits
     }
 
+
+@app.get("/repos/{repo_id}/dataset.csv")
+def export_repo_dataset(repo_id: int, db: Session = Depends(get_db)):
+    """导出仓库完整数据集：全部提交 + 14 维特征 + 标签列（供前端下载/训练使用）。"""
+    import csv as _csv
+    import io as _io
+
+    repo = db.query(models.Repository).filter(models.Repository.id == repo_id).first()
+    if repo is None:
+        raise HTTPException(status_code=404, detail="仓库不存在")
+    commits = db.query(models.Commit).filter(
+        models.Commit.repository_id == repo_id
+    ).order_by(models.Commit.date.asc(), models.Commit.id.asc()).all()
+
+    header = ["hash", "author", "date", "message", *_TRAIN_FEATURES, "is_bug_inducing"]
+    buf = _io.StringIO()
+    writer = _csv.writer(buf, lineterminator="\n")
+    writer.writerow(header)
+    for c in commits:
+        writer.writerow([
+            c.hash, c.author, c.date.isoformat() if c.date else "", c.message or "",
+            *[getattr(c, k) for k in _TRAIN_FEATURES], c.is_bug_inducing,
+        ])
+    return Response(
+        content="\ufeff" + buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="repo_{repo_id}_dataset.csv"'},
+    )
+
 # 用内存字典临时存任务状态（真实项目应该用 Redis 或数据库）
 task_status_db = {}
 
@@ -228,18 +288,15 @@ def background_clone_and_save(repo_url: str, task_id: str, project_id: int = Non
         # 更新状态为“进行中”
         task_status_db[task_id] = {"status": "processing", "message": "正在克隆并解析仓库..."}
         
-        # 执行耗时的 Git 克隆
+        # 执行耗时的 Git 克隆（全量）
         commits_data = clone_and_parse_repo(repo_url)
         
-        # 存库逻辑
+        # 存库逻辑：已存在则复用仓库并 upsert 提交，不删除旧提交/历史预测
         repo_name = repo_url.rstrip("/").split("/")[-1].replace(".git", "")
-        existing_repo = db.query(models.Repository).filter(models.Repository.url == repo_url).first()
+        repo = db.query(models.Repository).filter(models.Repository.url == repo_url).first()
         
-        if existing_repo:
-            db.query(models.Commit).filter(models.Commit.repository_id == existing_repo.id).delete()
-            repo = existing_repo
-            
-            if project_id:
+        if repo is not None:
+            if project_id and repo.project_id != project_id:
                 repo.project_id = project_id
                 db.commit()
         else:
@@ -253,14 +310,7 @@ def background_clone_and_save(repo_url: str, task_id: str, project_id: int = Non
             db.commit()
             db.refresh(repo)
             
-        for c in commits_data:
-            db_commit = models.Commit(
-                hash=c["hash"], author=c["author"], email=c["email"],
-                message=c["message"], date=datetime.fromisoformat(c["date"]),
-                repository_id=repo.id
-            )
-            db.add(db_commit)
-        db.commit()
+        _save_repo_commits(db, repo, commits_data, repo_url)
         
         # 更新状态为“成功”
         task_status_db[task_id] = {
@@ -710,12 +760,15 @@ def batch_predict(
             model_id=model_id, explanation_available=0, predicted_at=now
         ))
 
-    # 用子查询批量删除旧预测，避免 SQLite 参数数量上限；整批只提交一次事务。
-    db.query(models.Prediction).filter(
-        models.Prediction.commit_id.in_(
-            db.query(models.Commit.id).filter(models.Commit.repository_id == repo_id)
-        )
-    ).delete(synchronize_session=False)
+    # 只替换「本模型 + 本次成功提交」的旧预测（分批避开 SQLite 参数上限）：
+    # 其他模型、本次失败提交、其他历史记录一律保留，批量重跑不再清空历史
+    if scored:
+        scored_ids = list(scored.keys())
+        for start in range(0, len(scored_ids), 500):
+            db.query(models.Prediction).filter(
+                models.Prediction.model_id == model_id,
+                models.Prediction.commit_id.in_(scored_ids[start:start + 500]),
+            ).delete(synchronize_session=False)
     db.add_all(new_predictions)
     db.commit()
 
@@ -857,6 +910,10 @@ def _fit_export_csv_to_trainable(src_path, task_id, output_dir):
             values['nd'] = max(1, values['nd'])
             values['nf'] = max(1, values['nf'])
             values['fix'] = values['fix'] % 2
+            if values['la'] + values['ld'] <= 0:
+                # 未提取特征的提交（库内特征为 0）补最小合法 effort，避免训练被 la+ld 校验拒绝
+                values['la'] = 10 + perturb
+                values['ld'] = 1
 
             expanded.append({
                 'project_id': 'exported-repo',

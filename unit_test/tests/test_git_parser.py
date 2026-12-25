@@ -7,8 +7,9 @@ import os
 from types import SimpleNamespace
 
 import pytest
-from git import GitCommandError
+from git import Actor, GitCommandError, Repo
 
+import feature_extractor
 import git_parser
 
 
@@ -108,8 +109,8 @@ def test_clone_and_parse_repo_degrades_on_pull_failure(client, monkeypatch, tmp_
     assert commits[0]["hash"] == "c" * 40
 
 
-# 提交数上限为 50
-def test_clone_and_parse_repo_caps_at_50_commits(client, monkeypatch, tmp_path):
+# 提交记录全量返回不截断
+def test_clone_and_parse_repo_returns_all_commits(client, monkeypatch, tmp_path):
     # Arrange
     monkeypatch.setattr(
         git_parser.Repo, "clone_from",
@@ -122,7 +123,7 @@ def test_clone_and_parse_repo_caps_at_50_commits(client, monkeypatch, tmp_path):
     commits = git_parser.clone_and_parse_repo("https://example.com/many.git", str(tmp_path))
 
     # Assert
-    assert len(commits) == 50
+    assert len(commits) == 100
 
 
 # 本地仓库缺失返回提示
@@ -185,3 +186,47 @@ def test_get_commit_diff_empty_diff_and_exception(client, monkeypatch):
 
     # Act / Assert
     assert "获取 diff 失败" in git_parser.get_commit_diff("https://example.com/demo.git", "bad")
+
+
+# 合成仓库提取 14 维特征并覆盖历史统计
+def test_extract_features_computes_14_features(client, tmp_path):
+    # Arrange
+    repo = Repo.init(tmp_path)
+    actor = Actor("alice", "alice@example.com")
+    (tmp_path / "src" / "core").mkdir(parents=True)
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "src" / "core" / "a.py").write_text("one\ntwo\n", encoding="utf-8")
+    (tmp_path / "tests" / "test_a.py").write_text("t1\nt2\n", encoding="utf-8")
+    repo.index.add(["src/core/a.py", "tests/test_a.py"])
+    first = repo.index.commit("init commit", author=actor, committer=actor)
+    (tmp_path / "src" / "core" / "a.py").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    repo.index.add(["src/core/a.py"])
+    second = repo.index.commit("fix bug in parser", author=actor, committer=actor)
+
+    # Act
+    features = feature_extractor.extract_features(str(tmp_path))
+
+    # Assert
+    assert set(features) == {first.hexsha, second.hexsha}
+    assert set(features[second.hexsha]) == set(feature_extractor.FEATURES)
+    f2 = features[second.hexsha]
+    assert (f2["ns"], f2["nd"], f2["nf"]) == (1, 1, 1)
+    assert f2["la"] == 1 and f2["ld"] == 0 and f2["lt"] == 2 and f2["fix"] == 1
+    assert f2["nuc"] == 1 and f2["ndev"] == 1 and f2["exp"] == 1
+    assert f2["sexp"] == 1 and f2["rexp"] >= 1.0
+    assert f2["entropy"] >= 0 and f2["age"] >= 0
+
+
+# 无改动提交回填最小合法特征
+def test_extract_features_empty_commit_minimal_values(client, tmp_path):
+    # Arrange
+    repo = Repo.init(tmp_path)
+    actor = Actor("alice", "alice@example.com")
+    commit = repo.index.commit("empty init", author=actor, committer=actor)
+
+    # Act
+    feat = feature_extractor.extract_features(str(tmp_path))[commit.hexsha]
+
+    # Assert
+    assert (feat["ns"], feat["nd"], feat["nf"]) == (1, 1, 1)
+    assert feat["la"] == 1 and feat["ld"] == 0 and feat["fix"] == 0

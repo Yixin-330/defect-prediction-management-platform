@@ -295,3 +295,66 @@ def test_batch_predict_chunks_by_1000(client, db_session, isolated_environment):
     assert r.status_code == 200
     assert r.json()["successful"] == 1002
     assert [len(call["records"]) for call in isolated_environment.calls] == [1000, 2]
+# 批量重跑不影响其他模型的历史预测
+def test_batch_predict_keeps_other_model_history(client, sample_data, isolated_environment, db_session):
+    # Arrange
+    rid = sample_data["repo"].id
+    existing = sample_data["prediction"]
+    isolated_environment.predict_batch_impl = lambda req: {
+        "results": [{"status": "success", "risk_score": 0.4} for _ in req["records"]]
+    }
+    # Act
+    r = client.post(f"/repos/{rid}/batch-predict", params={"model_id": "rbf_svm"})
+    # Assert
+    assert r.status_code == 200
+    db_session.expire_all()
+    assert db_session.get(models.Prediction, existing.id) is not None
+    kept = db_session.query(models.Prediction).filter(
+        models.Prediction.commit_id == existing.commit_id
+    ).all()
+    assert {p.model_id for p in kept} == {"logistic_regression", "rbf_svm"}
+
+# 同一模型重跑只替换该模型的旧分值
+def test_batch_predict_replaces_same_model(client, sample_data, isolated_environment, db_session):
+    # Arrange
+    rid = sample_data["repo"].id
+    commit_id = sample_data["commits"][0].id
+    isolated_environment.predict_batch_impl = lambda req: {
+        "results": [{"status": "success", "risk_score": 0.9} for _ in req["records"]]
+    }
+    # Act
+    r = client.post(f"/repos/{rid}/batch-predict", params={"model_id": "logistic_regression"})
+    # Assert
+    assert r.status_code == 200
+    db_session.expire_all()
+    rows = db_session.query(models.Prediction).filter(
+        models.Prediction.commit_id == commit_id,
+        models.Prediction.model_id == "logistic_regression",
+    ).all()
+    assert len(rows) == 1
+    assert abs(rows[0].risk_score - 0.9) < 1e-9 and rows[0].level == "高"
+    assert rows[0].risk_score != 0.82
+
+# 单条失败保留该提交原有的历史预测
+def test_batch_predict_failure_keeps_old_prediction(client, sample_data, isolated_environment, db_session):
+    # Arrange
+    rid = sample_data["repo"].id
+    failed_commit_id = sample_data["commits"][0].id
+    old_prediction = sample_data["prediction"]
+    isolated_environment.predict_batch_impl = lambda req: {
+        "results": [
+            {"status": "failed", "error": {"code": "INVALID_FEATURES", "message": "ns must be positive"}},
+            {"status": "success", "risk_score": 0.5},
+        ]
+    }
+    # Act
+    r = client.post(f"/repos/{rid}/batch-predict", params={"model_id": "logistic_regression"})
+    # Assert
+    assert r.status_code == 200
+    assert r.json()["failed"] == 1
+    db_session.expire_all()
+    kept = db_session.query(models.Prediction).filter(
+        models.Prediction.commit_id == failed_commit_id,
+        models.Prediction.model_id == "logistic_regression",
+    ).all()
+    assert len(kept) == 1 and kept[0].id == old_prediction.id

@@ -23,7 +23,7 @@ def clone_and_parse_repo(repo_url: str, local_dir: str = "./cloned_repos"):
     else:
         repo = Repo.clone_from(repo_url, repo_path)
 
-    # 4. 读取提交历史
+    # 4. 读取全部提交历史（不再截断，保证根据仓库导出的数据集完整）
     commits = []
     for commit in repo.iter_commits():
         commits.append({
@@ -33,9 +33,6 @@ def clone_and_parse_repo(repo_url: str, local_dir: str = "./cloned_repos"):
             "message": commit.message.strip(),
             "date": commit.committed_datetime.isoformat()
         })
-        # 为了测试速度，我们先只取最近 50 条
-        if len(commits) >= 50:
-            break
 
     return commits
 

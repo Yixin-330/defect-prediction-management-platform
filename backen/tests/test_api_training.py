@@ -5,8 +5,10 @@ import csv
 import io
 import json
 from pathlib import Path
+from datetime import datetime
 import pytest
 import main
+import models
 from main import _TRAIN_FEATURES
 from ml.training.user_training import validate_and_preview
 
@@ -198,3 +200,56 @@ def test_list_trained_models(client, isolated_environment):
     assert body["models"][0]["run_id"] == "unit-test-1"
     assert body["models"][0]["default_model"] == "knn"
     assert body["models"][0]["metrics"] == {"ap": 0.6}
+
+# 库内特征全为 0 的导出 CSV 也能通过训练引擎校验
+def test_fit_export_csv_zero_features_filled(client, db_session, tmp_path):
+    # Arrange
+    repo = models.Repository(name="r", url="https://example.com/r.git", cloned_at=datetime.now())
+    db_session.add(repo)
+    db_session.commit()
+    db_session.refresh(repo)
+    h = "e" * 40
+    db_session.add(models.Commit(
+        hash=h, author="dev", email="d@e.com", message="change code",
+        date=datetime(2023, 11, 9, 17, 15, 22), repository_id=repo.id,
+    ))
+    db_session.commit()
+    src = tmp_path / "export.csv"
+    src.write_text("hash,author,date,message\n" + h + ",dev,2023-11-09T17:15:22,change code\n", encoding="utf-8")
+    fit_path = str(tmp_path / "fit.csv")
+
+    # Act
+    result_path, mock_fit = main._fit_export_csv_to_trainable(str(src), "task-zero", fit_path)
+    rows, _ = validate_and_preview(result_path)
+
+    # Assert
+    assert mock_fit is True
+    assert all(r["x"][4] + r["x"][5] > 0 for r in rows)
+    assert all(r["x"][0] >= 1 and r["x"][1] >= 1 and r["x"][2] >= 1 for r in rows)
+
+
+# 库内特征全为 0 的导出 CSV 也能通过训练引擎校验
+def test_fit_export_csv_zero_features_filled(client, db_session, tmp_path):
+    # Arrange
+    repo = models.Repository(name="r", url="https://example.com/r.git", cloned_at=datetime.now())
+    db_session.add(repo)
+    db_session.commit()
+    db_session.refresh(repo)
+    h = "e" * 40
+    db_session.add(models.Commit(
+        hash=h, author="dev", email="d@e.com", message="change code",
+        date=datetime(2023, 11, 9, 17, 15, 22), repository_id=repo.id,
+    ))
+    db_session.commit()
+    src = tmp_path / "export.csv"
+    src.write_text("hash,author,date,message\n" + h + ",dev,2023-11-09T17:15:22,change code\n", encoding="utf-8")
+    fit_path = str(tmp_path / "fit.csv")
+
+    # Act
+    result_path, mock_fit = main._fit_export_csv_to_trainable(str(src), "task-zero", fit_path)
+    rows, _ = validate_and_preview(result_path)
+
+    # Assert
+    assert mock_fit is True
+    assert all(r["x"][4] + r["x"][5] > 0 for r in rows)
+    assert all(r["x"][0] >= 1 and r["x"][1] >= 1 and r["x"][2] >= 1 for r in rows)
