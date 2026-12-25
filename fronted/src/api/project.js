@@ -24,6 +24,9 @@ export function getProjectPredictions(projectId) {
   return request.get(`/projects/${projectId}/predictions`)
 }
 
+// 同步克隆返回：message / repository_id / total_commits_saved / inserted / updated。
+// total_commits_saved 语义不变（本次解析到的全量提交数）；inserted、updated 是后端按 hash
+// upsert 后新增的两个统计字段，供前端展示"新增 X 条 / 更新 Y 条"。
 export function cloneRepo(repoUrl) {
   return request.post('/repos/clone', { repo_url: repoUrl })
 }

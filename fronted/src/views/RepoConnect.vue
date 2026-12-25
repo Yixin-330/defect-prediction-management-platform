@@ -37,11 +37,14 @@
       <div v-if="result.total_commits_saved" class="text-sm text-secondary mt-8">
         共保存 {{ result.total_commits_saved }} 条提交记录
       </div>
+      <div v-if="result.inserted != null || result.updated != null" class="text-sm text-secondary mt-8">
+        新增 {{ result.inserted || 0 }} 条 · 更新 {{ result.updated || 0 }} 条提交
+      </div>
       <div v-if="generating" class="text-sm text-secondary mt-8">
-        ⏳ 正在生成风险预测...（{{ generateProgress }}/{{ generateTotal }}）
+        ⏳ 正在批量生成风险预测...（全量提交由后端按模型包分批推理，一次请求完成）
       </div>
       <div v-if="generateDone" class="text-sm mt-8" style="color:var(--color-success)">
-        ✅ 已为 {{ generateDoneCount }} 条提交生成风险预测
+        ✅ 已为 {{ generateDoneCount }} 条提交生成风险预测<span v-if="generateFailed">（失败 {{ generateFailed }} 条，可在批量预测页查看失败明细）</span>
       </div>
       <router-link v-if="generateDone" to="/commits" class="btn btn-primary mt-16">查看提交列表</router-link>
     </div>
@@ -71,19 +74,19 @@
 <script setup>
 import { ref, computed, onMounted } from 'vue'
 import InfoAlert from '@/components/common/InfoAlert.vue'
-import { cloneRepoAsync, getRepoCommits } from '@/api/project'
-import { getPrediction } from '@/api/prediction'
+import { cloneRepoAsync } from '@/api/project'
+import { batchPredict } from '@/api/batch'
 import { useTaskPolling } from '@/composables/useTaskPolling'
 import { ensureProject } from '@/utils/dataSync'
+import { DEFAULT_MODEL_ID } from '@/utils/models'
 
 const repoUrl = ref('')
 const submitting = ref(false)
 const result = ref(null)
 const generating = ref(false)
-const generateProgress = ref(0)
-const generateTotal = ref(0)
 const generateDone = ref(false)
 const generateDoneCount = ref(0)
+const generateFailed = ref(0)
 const projectId = ref(null)
 const projectName = ref('')
 
@@ -118,6 +121,8 @@ async function handleClone() {
   result.value = null
   generating.value = false
   generateDone.value = false
+  generateDoneCount.value = 0
+  generateFailed.value = 0
   taskState.value = null
   try {
     // 先确定项目，把 project_id 作为 query 参数传给后端，保证仓库归属正确
@@ -140,29 +145,26 @@ async function handleClone() {
         return
       }
       result.value = { message: finalState.message || '仓库解析并保存成功', error: false }
+      // 后端 /repos/clone 返回 total_commits_saved（语义不变）与新增的 inserted / updated；
+      // 异步任务状态若带上这些字段则兼容展示，不硬依赖，未带时用批量预测结果兜底提交数。
+      if (finalState.total_commits_saved != null) result.value.total_commits_saved = finalState.total_commits_saved
+      if (finalState.inserted != null) result.value.inserted = finalState.inserted
+      if (finalState.updated != null) result.value.updated = finalState.updated
       const repoId = finalState.repository_id
       if (repoId) {
         generating.value = true
         try {
-          const repoData = await getRepoCommits(repoId)
-          const commits = repoData.commits || []
-          result.value.total_commits_saved = commits.length
-          generateTotal.value = commits.length
-          generateProgress.value = 0
-          let count = 0
-          for (const commit of commits) {
-            try {
-              await getPrediction(commit.id)
-              count++
-            } catch (e) {
-              // 单条预测失败不影响其余提交
-            }
-            generateProgress.value++
+          // 提交数已放开 50 条上限，逐条调用 /predictions/{id} 会很慢；
+          // 改为一次 POST /repos/{id}/batch-predict?model_id=... 由后端分批推理。
+          const batch = await batchPredict(repoId, DEFAULT_MODEL_ID)
+          if (result.value.total_commits_saved == null && batch.total != null) {
+            result.value.total_commits_saved = batch.total
           }
-          generateDoneCount.value = count
+          generateDoneCount.value = batch.successful || 0
+          generateFailed.value = batch.failed || 0
           generateDone.value = true
         } catch (e) {
-          result.value.message += `（读取提交列表失败：${e.message || '未知错误'}）`
+          result.value.message += `（批量预测失败：${e.message || '未知错误'}）`
         } finally {
           generating.value = false
         }

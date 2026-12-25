@@ -25,7 +25,7 @@
           <select v-model="selectedModel" class="repo-select">
             <option v-for="m in PREDICT_MODELS" :key="m.value" :value="m.value">{{ m.label }}</option>
           </select>
-          <p class="form-hint mt-8">8 个模型来自冻结模型包，value 为英文 model_id；仅对已提取真实 14 维特征的仓库有效，特征全为 0 会被模型拒绝（返回 0 条）。</p>
+          <p class="form-hint mt-8">8 个模型来自冻结模型包，value 为英文 model_id；仓库接入时后端已在线提取 14 维特征，可直接批量预测。重跑按「提交 + 模型」保留历史，仅替换当前模型本次成功提交的分值，其他模型与既有预测不受影响。</p>
           <div class="form-actions mt-16">
             <button class="btn btn-primary" :disabled="!selectedRepoId || predicting" @click="handleBatchPredict">
               {{ predicting ? '批量预测中...' : '执行批量预测' }}

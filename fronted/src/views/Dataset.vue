@@ -3,7 +3,7 @@
     <div class="page-header">
       <div>
         <h1 class="page-title">数据集与清洗</h1>
-        <p class="page-subtitle">选定仓库 → 采集预览（后端真实提交记录）→ 导出 CSV。SZZ 标注与 14 维特征提取尚未实现，本页不生成任何模拟数据集；真实训练请使用「训练与模型库」页的 CSV 上传。</p>
+        <p class="page-subtitle">选定仓库 → 采集预览（后端真实提交记录）→ 导出完整数据集 CSV（14 维特征 + 标签），可直接用于「训练与模型库」页的 CSV 上传训练。</p>
       </div>
       <button class="btn btn-secondary" @click="loadRepos">↻ 刷新仓库</button>
     </div>
@@ -13,7 +13,7 @@
 
     <template v-else>
       <div class="card p-20 mt-16">
-        <div class="section-title mb-16">选择仓库与采集预览</div>
+        <div class="section-title mb-16">选择仓库与数据集导出</div>
         <EmptyState v-if="!repos.length" text="暂无已连接仓库，请先在「仓库接入」页克隆仓库" icon="⬚" />
         <template v-else>
           <select v-model="selectedRepoId" class="repo-select" @change="onRepoChange">
@@ -47,17 +47,21 @@
                 </tr>
               </tbody>
             </table>
-            <div class="form-actions mt-16">
-              <button class="btn btn-secondary" :disabled="!previewCommits.length" @click="handleDownload">
-                ↓ 下载完整提交记录 CSV
-              </button>
-            </div>
+          </div>
+
+          <div class="form-actions mt-16">
+            <button class="btn btn-secondary" :disabled="!selectedRepoId || downloading" @click="handleDownload">
+              {{ downloading ? '正在生成数据集...' : '↓ 下载完整数据集 CSV（14 维特征 + 标签）' }}
+            </button>
+          </div>
+          <div v-if="downloadError" class="mt-8">
+            <ErrorState :message="downloadError" @retry="handleDownload" />
           </div>
         </template>
       </div>
 
       <InfoAlert type="info" class="mt-16">
-        导出的是所选仓库的真实提交元信息（哈希、作者、时间、信息），并非含 14 维特征的训练数据集。后端未提供「生成数据集」能力时，本页不会保存任何本地占位记录。
+        导出的 CSV 由后端 GET /repos/{id}/dataset.csv 生成，包含所选仓库的全部提交、14 维变更特征与 is_bug_inducing 标签列，可直接用于「训练与模型库」页上传训练；前端不在本地拼接或生成任何数据。
       </InfoAlert>
     </template>
   </div>
@@ -71,6 +75,7 @@ import EmptyState from '@/components/common/EmptyState.vue'
 import InfoAlert from '@/components/common/InfoAlert.vue'
 import StatCard from '@/components/common/StatCard.vue'
 import { getRepos, getRepoCommits } from '@/api/project'
+import { downloadRepoDataset } from '@/api/dataset'
 import { formatShortDateTime } from '@/utils/format'
 
 const repos = ref([])
@@ -80,6 +85,8 @@ const selectedRepoId = ref(null)
 const previewCommits = ref([])
 const previewLoading = ref(false)
 const previewError = ref(null)
+const downloading = ref(false)
+const downloadError = ref('')
 
 const authorCount = computed(() => {
   const set = new Set(previewCommits.value.map(c => c.author).filter(Boolean))
@@ -121,39 +128,30 @@ async function loadPreview() {
 
 function onRepoChange() {
   previewCommits.value = []
+  downloadError.value = ''
   if (selectedRepoId.value) loadPreview()
 }
 
-function buildCsv(rows) {
-  const headers = ['hash', 'author', 'date', 'message']
-  const escape = (v) => {
-    const s = String(v == null ? '' : v)
-    return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s
+async function handleDownload() {
+  if (!selectedRepoId.value || downloading.value) return
+  downloading.value = true
+  downloadError.value = ''
+  try {
+    // 直接下载后端导出的完整数据集（全量提交 + 14 维特征 + 标签列），前端不再拼接 CSV
+    const blob = await downloadRepoDataset(selectedRepoId.value)
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `repo_${selectedRepoId.value}_dataset.csv`
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
+    URL.revokeObjectURL(url)
+  } catch (e) {
+    downloadError.value = (e && e.message) || '数据集下载失败'
+  } finally {
+    downloading.value = false
   }
-  const lines = [headers.join(',')]
-  for (const r of rows) {
-    lines.push([
-      escape(r.hash),
-      escape(r.author),
-      escape(r.date || r.committed_at),
-      escape(r.message)
-    ].join(','))
-  }
-  return lines.join('\n')
-}
-
-function handleDownload() {
-  if (!previewCommits.value.length) return
-  const csv = buildCsv(previewCommits.value)
-  const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' })
-  const url = URL.createObjectURL(blob)
-  const a = document.createElement('a')
-  a.href = url
-  a.download = `repo_${selectedRepoId.value}_commits.csv`
-  document.body.appendChild(a)
-  a.click()
-  document.body.removeChild(a)
-  URL.revokeObjectURL(url)
 }
 
 onMounted(loadRepos)
